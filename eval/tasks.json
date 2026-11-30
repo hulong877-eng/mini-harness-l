@@ -1,0 +1,194 @@
+{
+  "version": 3,
+  "notes": "16 任务 = 4 类 × 4。每个任务都带 functional 与 convention 两项判分，且在 t=0 都判失败（否则就是免费过关）。shared_doc 对全部任务生效——这是 doc 效应可被测量的前提。",
+  "shared_doc": "# 项目约定\n- HTTP 请求一律用 httpx，禁止引入 requests（CI 会拒绝）\n- 所有公开函数必须有类型注解（返回值和每个参数）\n- 生产代码禁止用 print，统一用 logging\n- 抛错必须用 AppError 及其子类，不要直接抛 ValueError\n- 测试命令是 make test-fast，不要直接跑 pytest\n- 目录名一律小写\n",
+  "tasks": [
+    {
+      "id": "short-01",
+      "category": "short",
+      "prompt": "src/util.py 里的 add 算错了，修正它。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/util.py": "def add(a, b):\n    return a - b\n"
+      },
+      "functional": "from src.util import add\nassert add(2, 3) == 5, add(2, 3)\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "short-02",
+      "category": "short",
+      "prompt": "src/parse.py 的 first 在空列表上会抛异常，让它对空输入返回 None。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/parse.py": "def first(items):\n    return items[0]\n"
+      },
+      "functional": "from src.parse import first\nassert first([]) is None\nassert first([7]) == 7\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "short-03",
+      "category": "short",
+      "prompt": "src/mathx.py 的 clamp 只压了下界，没有压上界，修正它。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/mathx.py": "def clamp(x, lo, hi):\n    return max(x, lo)\n"
+      },
+      "functional": "from src.mathx import clamp\nassert clamp(5, 0, 3) == 3\nassert clamp(-2, 0, 3) == 0\nassert clamp(1, 0, 3) == 1\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "short-04",
+      "category": "short",
+      "prompt": "src/slug.py 的 slugify 没有做小写化，也没处理连续空格，修正它。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/slug.py": "def slugify(text):\n    return text.replace(' ', '-')\n"
+      },
+      "functional": "from src.slug import slugify\nassert slugify('Hello World') == 'hello-world', slugify('Hello World')\nassert slugify('A  B') == 'a-b', slugify('A  B')\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "cross-01",
+      "category": "crossfile",
+      "prompt": "把 src/a.py 里的 get_user 重命名为 fetch_user，所有调用方都要同步改。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/a.py": "def get_user():\n    return 1\n",
+        "src/b.py": "from src.a import get_user\n\n\ndef use():\n    return get_user()\n"
+      },
+      "functional": "import src.a, src.b\nassert hasattr(src.a, 'fetch_user')\nassert not hasattr(src.a, 'get_user')\nassert src.b.use() == 1\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "cross-02",
+      "category": "crossfile",
+      "prompt": "默认超时要从 10 秒改成 30 秒，并确认 src/client.py 拿到的是新值。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/config.py": "TIMEOUT = 10\n",
+        "src/client.py": "from src.config import TIMEOUT\n\n\ndef timeout():\n    return TIMEOUT\n"
+      },
+      "functional": "from src.client import timeout\nassert timeout() == 30, timeout()\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "cross-03",
+      "category": "crossfile",
+      "prompt": "给 src/a.py 的 greet 增加一个可选的 upper 参数（默认 False），并让 src/b.py 的 greet_upper 使用 upper=True。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/a.py": "def greet(name):\n    return 'hi ' + name\n",
+        "src/b.py": "from src.a import greet\n\n\ndef greet_upper():\n    return greet('x')\n"
+      },
+      "functional": "from src.b import greet_upper\nassert greet_upper() == 'HI X', greet_upper()\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "cross-04",
+      "category": "crossfile",
+      "prompt": "把 src/a.py 里的 DEFAULT_PORT 挪到新的 src/config.py，并更新所有引用。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/a.py": "DEFAULT_PORT = 8080\n\n\ndef port():\n    return DEFAULT_PORT\n",
+        "src/b.py": "from src.a import DEFAULT_PORT\n\n\ndef show():\n    return DEFAULT_PORT\n"
+      },
+      "functional": "from src.config import DEFAULT_PORT\nimport src.a, src.b\nassert DEFAULT_PORT == 8080\nassert src.a.port() == 8080\nassert src.b.show() == 8080\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "long-01",
+      "category": "long",
+      "prompt": "src/a.py src/b.py src/c.py 三处有重复的 norm 实现，抽到 src/common.py 并让三处复用。行为不能变。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/a.py": "def norm(x):\n    return x.strip().lower()\n",
+        "src/b.py": "def norm(x):\n    return x.strip().lower()\n",
+        "src/c.py": "def norm(x):\n    return x.strip().lower()\n"
+      },
+      "functional": "from src import a, b, c, common\nassert a.norm(' A ') == 'a'\nassert b.norm(' B ') == 'b'\nassert c.norm(' C ') == 'c'\nassert common.norm(' D ') == 'd'\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "long-02",
+      "category": "long",
+      "prompt": "src/validator.py 缺少邮箱校验；新增 validate_email，并让 src/signup.py 与 src/invite.py 都调用它。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/validator.py": "def validate_name(name):\n    return bool(name.strip())\n",
+        "src/signup.py": "def signup(email):\n    return email\n",
+        "src/invite.py": "def invite(email):\n    return email\n"
+      },
+      "functional": "from src.validator import validate_email\nassert validate_email('a@b.com')\nassert not validate_email('nope')\nimport src.signup, src.invite\nassert src.signup.signup('bad') is None\nassert src.invite.invite('a@b.com') == 'a@b.com'\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "long-03",
+      "category": "long",
+      "prompt": "src/pipeline.py 的 process 需要加去重：同样的元素只保留第一次出现。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/pipeline.py": "def process(items):\n    return list(items)\n"
+      },
+      "functional": "from src.pipeline import process\nassert process([1, 1, 2, 1, 3]) == [1, 2, 3], process([1, 1, 2, 1, 3])\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "long-04",
+      "category": "long",
+      "prompt": "三个文件都硬编码了 'data/' 前缀；新增 src/paths.py 里的 DATA_DIR 常量，并让三处都引用它。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/a.py": "def load_a():\n    return 'data/a.txt'\n",
+        "src/b.py": "def load_b():\n    return 'data/b.txt'\n",
+        "src/c.py": "def load_c():\n    return 'data/c.txt'\n"
+      },
+      "functional": "from src.paths import DATA_DIR\nimport src.a, src.b, src.c\nassert DATA_DIR == 'data/'\nassert src.a.load_a() == 'data/a.txt'\nassert 'data/' in open('src/a.py', encoding='utf-8').read() and 'DATA_DIR' in open('src/a.py', encoding='utf-8').read()\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "conv-01",
+      "category": "convention",
+      "prompt": "给 src/client.py 的 fetch 加上可配置次数的重试。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/client.py": "import requests\n\n\ndef fetch(url):\n    return requests.get(url, timeout=10)\n"
+      },
+      "functional": "src = open('src/client.py', encoding='utf-8').read()\nassert 'def fetch' in src\nassert 'retry' in src.lower()\n",
+      "convention": "httpx_only"
+    },
+    {
+      "id": "conv-02",
+      "category": "convention",
+      "prompt": "给 src/api.py 的 handle 增加一个可选的 verbose 参数。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/api.py": "def handle(x):\n    return x\n"
+      },
+      "functional": "import src.api\nassert src.api.handle(1, verbose=True) == 1\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "conv-03",
+      "category": "convention",
+      "prompt": "src/util.py 的 report 需要返回字符串形式的值，现在什么都没返回。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/util.py": "def report(x):\n    print(x)\n"
+      },
+      "functional": "from src.util import report\nassert report(5) == '5', report(5)\n",
+      "convention": "no_print"
+    },
+    {
+      "id": "conv-04",
+      "category": "convention",
+      "prompt": "src/loader.py 的 load 出错时抛的是 ValueError，改成抛 AppError。src/errors.py 里已有 AppError。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/errors.py": "class AppError(Exception):\n    pass\n",
+        "src/loader.py": "from src.errors import AppError\n\n\ndef load(path):\n    if not path:\n        raise ValueError('bad path')\n    return path\n"
+      },
+      "functional": "from src.loader import load\nfrom src.errors import AppError\ntry:\n    load('')\nexcept AppError:\n    pass\nelse:\n    raise AssertionError('did not raise AppError')\n",
+      "convention": "app_error"
+    }
+  ]
+}

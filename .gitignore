@@ -1,0 +1,6 @@
+﻿__pycache__/
+*.pyc
+.mini-harness/
+examples/*/.mini-harness/
+eval/results/
+*.trace.jsonl

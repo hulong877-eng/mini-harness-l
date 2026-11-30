@@ -1,0 +1,133 @@
+"""mini-harness：本地运行的 Agent 运行时内核。
+
+公开入口只有一个 `build_agent`，把各模块按依赖顺序接好。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable
+
+from .approval import Answerer, Approval, AutoApprove, CLIAnswerer, DenyAll
+from .compaction import Compactor
+from .events import Event, EventSchemaError
+from .guard import RepeatGuard
+from .log import Block, LogStore, UnpairedToolCallError, estimate_text_tokens
+from .loop import BASE_SYSTEM_PROMPT, AgentLoop, TurnResult
+from .memory import DEFAULT_DOC_MAX_BYTES, DocStore, MemoryManager
+from .runtime import (
+    ARMS,
+    Config,
+    LLM,
+    LLMError,
+    LLMFinalError,
+    LLMResponse,
+    MockLLM,
+    OpenAICompatLLM,
+    Tracer,
+    ToolCall,
+)
+from .tools import (
+    ToolError,
+    ToolPipeline,
+    ToolRegistry,
+    ToolResult,
+    ToolSpec,
+    default_registry,
+)
+
+__all__ = [
+    "ARMS",
+    "AgentLoop",
+    "Answerer",
+    "Approval",
+    "AutoApprove",
+    "BASE_SYSTEM_PROMPT",
+    "Block",
+    "CLIAnswerer",
+    "Compactor",
+    "Config",
+    "DEFAULT_DOC_MAX_BYTES",
+    "DenyAll",
+    "DocStore",
+    "Event",
+    "EventSchemaError",
+    "LLM",
+    "LLMError",
+    "LLMFinalError",
+    "LLMResponse",
+    "LogStore",
+    "MemoryManager",
+    "MockLLM",
+    "OpenAICompatLLM",
+    "RepeatGuard",
+    "ToolCall",
+    "ToolError",
+    "ToolPipeline",
+    "ToolRegistry",
+    "ToolResult",
+    "ToolSpec",
+    "Tracer",
+    "TurnResult",
+    "UnpairedToolCallError",
+    "build_agent",
+    "default_registry",
+    "estimate_text_tokens",
+]
+
+
+def build_agent(
+    config: Config,
+    llm: LLM | None = None,
+    answerer: Answerer | Callable | None = None,
+    approval_policy: str = "ask",
+    state_dir: Path | None = None,
+    budgets: dict[str, int] | None = None,
+) -> AgentLoop:
+    """按依赖顺序组装一条可运行的 agent。
+
+    `state_dir` 默认放在 `<workspace>/.mini-harness`，grep 会自动跳过它。
+    """
+    workspace = Path(config.workspace)
+    state = Path(state_dir) if state_dir else workspace / ".mini-harness"
+    state.mkdir(parents=True, exist_ok=True)
+
+    log = LogStore(state / "session.jsonl")
+    registry: ToolRegistry = default_registry()
+
+    if answerer is None:
+        answerer = AutoApprove()
+    approval = Approval(log=log, answerers=[answerer], policy=approval_policy)
+
+    pipeline = ToolPipeline(
+        registry=registry,
+        approval=approval,
+        workspace=workspace,
+        budgets=budgets,
+    )
+
+    doc = DocStore(workspace=workspace, max_bytes=config.doc_max_bytes)
+    memory = MemoryManager(doc=doc, doc_mode=config.doc_mode)
+
+    model = llm or OpenAICompatLLM(
+        base_url=config.base_url,
+        api_key=config.api_key,
+        model=config.model,
+    )
+    compactor = Compactor(config=config, log=log, llm=model)
+    tracer = Tracer(path=state / "traces" / f"{config.run_id}.jsonl", run_id=config.run_id)
+    # 评审 B10：restart_after 必须真的接上，设计 M7.1 要求 ["bash"]。
+    guard = RepeatGuard(restart_after=("bash",))
+
+    return AgentLoop(
+        config=config,
+        log=log,
+        llm=model,
+        registry=registry,
+        pipeline=pipeline,
+        approval=approval,
+        memory=memory,
+        compactor=compactor,
+        tracer=tracer,
+        guard=guard,
+    )

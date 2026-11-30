@@ -1,0 +1,542 @@
+"""M3：工具层。注册表 + 三段式管线 + 5 个内置工具。
+
+管线顺序（对应详细设计 M3）：
+
+    tool_call
+      → ① 审批 gate（写/危险工具）
+      → ② execute（异常收敛成 is_error）
+      → ③ post：统一截断
+      → tool_result
+
+不变量：`execute_batch` 返回的列表与入参 calls 等长，每个 call 必有一条结果。
+被拒绝、未知工具、超时、异常——全部产出 is_error=True 的结果。
+"""
+
+from __future__ import annotations
+
+import difflib
+import fnmatch
+import re
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from .approval import Approval
+from .runtime import ToolCall
+
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    ".mini-harness",
+}
+
+DEFAULT_BUDGETS = {
+    "read": 30_000,
+    "grep": 20_000,
+    "bash": 30_000,
+    "write": 2_000,
+    "edit": 2_000,
+}
+
+
+class ToolError(Exception):
+    """预期的工具失败：转成 is_error=True 的结果返回给模型，不向上抛。"""
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    risk: str  # read | write | danger
+    handler: Callable[[dict[str, Any], "ToolContext"], str]
+
+
+@dataclass
+class ToolContext:
+    workspace: Path
+    extra: dict[str, Any] | None = None
+
+
+@dataclass
+class ToolResult:
+    call_id: str
+    name: str
+    content: str
+    is_error: bool
+    truncated: bool = False
+    duration_ms: int = 0
+
+    def as_payload(self) -> dict[str, Any]:
+        return {
+            "call_id": self.call_id,
+            "name": self.name,
+            "content": self.content,
+            "is_error": self.is_error,
+            "truncated": self.truncated,
+            "duration_ms": self.duration_ms,
+        }
+
+
+# --------------------------------------------------------------------------- #
+# 截断（统一在 post 阶段，不写进工具内部）
+# --------------------------------------------------------------------------- #
+
+
+def truncate(content: str, budget: int) -> tuple[str, bool]:
+    if len(content) <= budget:
+        return content, False
+    head = int(budget * 0.6)
+    tail = max(0, budget - head - 40)
+    omitted = len(content) - head - tail
+    marker = f"\n...[truncated {omitted} chars]...\n"
+    return content[:head] + marker + (content[-tail:] if tail else ""), True
+
+
+# --------------------------------------------------------------------------- #
+# 注册表
+# --------------------------------------------------------------------------- #
+
+
+class UnknownToolError(KeyError):
+    pass
+
+
+class ToolRegistry:
+    def __init__(self) -> None:
+        self._specs: dict[str, ToolSpec] = {}
+
+    def register(self, spec: ToolSpec) -> None:
+        if spec.name in self._specs:
+            raise ValueError(f"tool already registered: {spec.name}")
+        self._specs[spec.name] = spec
+
+    def get(self, name: str) -> ToolSpec:
+        try:
+            return self._specs[name]
+        except KeyError as exc:
+            raise UnknownToolError(name) from exc
+
+    def names(self) -> list[str]:
+        return sorted(self._specs)
+
+    def schemas(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                },
+            }
+            for spec in self._specs.values()
+        ]
+
+
+# --------------------------------------------------------------------------- #
+# 管线
+# --------------------------------------------------------------------------- #
+
+
+class ToolPipeline:
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        approval: Approval,
+        workspace: Path,
+        budgets: dict[str, int] | None = None,
+    ) -> None:
+        self.registry = registry
+        self.approval = approval
+        self.context = ToolContext(workspace=Path(workspace).resolve())
+        self.budgets = {**DEFAULT_BUDGETS, **(budgets or {})}
+        self.log: Any = None  # 由 loop 注入，用于把 trace 落盘
+
+    def execute_batch(self, calls: list[ToolCall], agent_key: str = "agent") -> list[ToolResult]:
+        results = [self._execute_one(call, agent_key) for call in calls]
+        # 不变量（对应详细设计 M3.3）。用 raise 而不是 assert：
+        # `python -O` 会把 assert 全部去掉，关键不变量不能靠它守。
+        if len(results) != len(calls):
+            raise RuntimeError(
+                f"tool batch drifted: {len(calls)} calls -> {len(results)} results"
+            )
+        if [r.call_id for r in results] != [c.call_id for c in calls]:
+            raise RuntimeError("tool batch drifted: call_id order changed")
+        if len({r.call_id for r in results}) != len(results):
+            raise RuntimeError("tool batch produced duplicate call_ids")
+        return results
+
+    # ---------- 单个 ----------
+
+    def _execute_one(self, call: ToolCall, agent_key: str) -> ToolResult:
+        started = time.perf_counter()
+
+        def done(content: str, is_error: bool, truncated: bool = False) -> ToolResult:
+            return ToolResult(
+                call_id=call.call_id,
+                name=call.name,
+                content=content,
+                is_error=is_error,
+                truncated=truncated,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+
+        try:
+            spec = self.registry.get(call.name)
+        except UnknownToolError:
+            known = ", ".join(self.registry.names()) or "(none)"
+            return done(f"unknown tool: {call.name}. available: {known}", True)
+
+        # ① 审批 gate
+        if spec.risk != "read":
+            outcome = self.approval.request(
+                tool_name=call.name,
+                call_id=call.call_id,
+                arguments=call.arguments,
+                reason=f"risk={spec.risk}",
+            )
+            if outcome != "allowed-once":
+                return done(f"not approved (outcome={outcome}); operation skipped", True)
+
+        # ② 执行 + 异常收敛
+        try:
+            raw = spec.handler(call.arguments, self.context)
+            is_error = False
+        except ToolError as exc:
+            raw, is_error = str(exc), True
+        except Exception as exc:  # noqa: BLE001 —— 工具内部异常不能逃出管线
+            raw, is_error = f"{type(exc).__name__}: {exc}", True
+
+        # ③ post：统一截断
+        budget = self.budgets.get(spec.name, 20_000)
+        content, truncated = truncate(str(raw), budget)
+        return done(content, is_error, truncated)
+
+
+# --------------------------------------------------------------------------- #
+# 路径安全
+# --------------------------------------------------------------------------- #
+
+
+def safe_path(workspace: Path, raw: str) -> Path:
+    if not isinstance(raw, str) or not raw:
+        raise ToolError("path must be a non-empty string")
+    candidate = (workspace / raw).resolve()
+    try:
+        candidate.relative_to(workspace)
+    except ValueError as exc:
+        raise ToolError(
+            f"path escapes workspace: {raw!r}; allowed root is {workspace}"
+        ) from exc
+    return candidate
+
+
+# --------------------------------------------------------------------------- #
+# 5 个内置工具
+# --------------------------------------------------------------------------- #
+
+
+def _read(args: dict[str, Any], ctx: ToolContext) -> str:
+    path = safe_path(ctx.workspace, args.get("path"))
+    offset = int(args.get("offset", 1) or 1)
+    limit = int(args.get("limit", 2000) or 2000)
+    if offset < 1:
+        raise ToolError("offset must be >= 1")
+    if not path.exists():
+        parent = path.parent
+        siblings = sorted(p.name for p in parent.iterdir())[:10] if parent.is_dir() else []
+        raise ToolError(
+            f"file not found: {args.get('path')}"
+            + (f"; siblings: {siblings}" if siblings else "")
+        )
+    if not path.is_file():
+        raise ToolError(f"not a regular file: {args.get('path')}")
+
+    raw = path.read_bytes()
+    if b"\x00" in raw[:8192]:
+        raise ToolError(f"binary file, {len(raw)} bytes; not readable as text")
+
+    # Windows 编辑器常带 BOM：utf-8-sig 会剥掉它，否则模型会看到一个 \ufeff 开头。
+    text = raw.decode("utf-8-sig", errors="replace")
+    lines = text.splitlines()
+    window = lines[offset - 1 : offset - 1 + limit]
+    if not window:
+        raise ToolError(f"offset {offset} beyond end of file ({len(lines)} lines)")
+    body = "\n".join(f"{offset + i:6}\u2192{line}" for i, line in enumerate(window))
+    remaining = len(lines) - (offset - 1 + len(window))
+    if remaining > 0:
+        body += f"\n... {remaining} more lines; use offset={offset + len(window)}"
+    return body
+
+
+def _write(args: dict[str, Any], ctx: ToolContext) -> str:
+    path = safe_path(ctx.workspace, args.get("path"))
+    content = args.get("content")
+    if not isinstance(content, str):
+        raise ToolError("content must be a string")
+    if path.exists() and path.is_file() and path.stat().st_size > 1_000_000:
+        head = path.read_bytes()[:1024]
+        if b"\x00" in head:
+            raise ToolError("refuse to overwrite a >1MB binary file")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 写 bytes：绕开文本模式在 Windows 上把 \n 翻译成 \r\n。
+    path.write_bytes(content.encode("utf-8"))
+    return f"wrote {len(content.encode('utf-8'))} bytes to {args.get('path')}"
+
+
+def _edit(args: dict[str, Any], ctx: ToolContext) -> str:
+    path = safe_path(ctx.workspace, args.get("path"))
+    old = args.get("old_string")
+    new = args.get("new_string")
+    replace_all = bool(args.get("replace_all", False))
+    if not isinstance(old, str) or not isinstance(new, str):
+        raise ToolError("old_string and new_string must be strings")
+    if old == new:
+        raise ToolError("old_string and new_string are identical; nothing to do")
+    if not path.is_file():
+        raise ToolError(f"file not found: {args.get('path')}")
+
+    raw = path.read_bytes()
+    had_bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig", errors="replace")
+    original_eol = "\r\n" if "\r\n" in text else "\n"
+
+    # 评审死穴 3：匹配在 \n 归一化视图上做，写回时恢复原换行符。
+    # 之前 read_text/write_text 会把 LF 文件整体改写成 CRLF，等于每次 edit 都在
+    # 重写整个文件的换行 —— git diff 全变，基于 diff 的判分全部失真。
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    old_norm = old.replace("\r\n", "\n")
+    new_norm = new.replace("\r\n", "\n")
+
+    count = normalized.count(old_norm)
+    if count == 0:
+        hint = difflib.get_close_matches(
+            old_norm.splitlines()[0] if old_norm else "", normalized.splitlines(), n=3
+        )
+        raise ToolError(
+            "old_string not found in file"
+            + (f"; closest lines: {hint}" if hint else "")
+        )
+    if count > 1 and not replace_all:
+        raise ToolError(
+            f"old_string appears {count} times; provide a longer unique string "
+            "or set replace_all=true"
+        )
+
+    updated = (
+        normalized.replace(old_norm, new_norm)
+        if replace_all
+        else normalized.replace(old_norm, new_norm, 1)
+    )
+    output = updated if original_eol == "\n" else updated.replace("\n", original_eol)
+    data = output.encode("utf-8")
+    if had_bom:
+        data = b"\xef\xbb\xbf" + data
+    path.write_bytes(data)
+    return f"replaced {count if replace_all else 1} occurrence(s) in {args.get('path')}"
+
+
+def _grep(args: dict[str, Any], ctx: ToolContext) -> str:
+    pattern = args.get("pattern")
+    if not isinstance(pattern, str) or not pattern:
+        raise ToolError("pattern must be a non-empty string")
+    try:
+        compiled = re.compile(pattern)
+    except re.error as exc:
+        raise ToolError(f"invalid regex: {exc}") from exc
+
+    root = safe_path(ctx.workspace, args.get("path") or ".")
+    include = args.get("include")
+    limit = int(args.get("limit", 250) or 250)
+    if not root.exists():
+        raise ToolError(f"path not found: {args.get('path')}")
+
+    matches: list[str] = []
+    total = 0
+    files = [root] if root.is_file() else sorted(root.rglob("*"))
+    for path in files:
+        if not path.is_file():
+            continue
+        if any(part in SKIP_DIRS for part in path.relative_to(ctx.workspace).parts):
+            continue
+        if include and not fnmatch.fnmatch(path.name, include):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        if b"\x00" in text[:1024].encode("utf-8", errors="ignore"):
+            continue
+        rel = path.relative_to(ctx.workspace).as_posix()
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if compiled.search(line):
+                total += 1
+                if len(matches) < limit:
+                    matches.append(f"{rel}:{lineno}:{line}")
+
+    if total == 0:
+        # 评审 B5：「文件里没有这个词」是成功的信息，不是错误。
+        # 标成 is_error 会让模型以为工具用错了，换个姿势再 grep 一次，白烧 step。
+        return f"no matches for {pattern!r} in {args.get('path') or '.'}"
+    body = "\n".join(matches)
+    if total > len(matches):
+        body += f"\n... showing {len(matches)} of {total} matches; narrow the pattern or include"
+    return body
+
+
+def _decode_output(raw: bytes | str | None) -> str:
+    """子进程输出解码：先 utf-8，再 gbk（中文 Windows 的 cmd 输出），最后兜底。"""
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    for encoding in ("utf-8", "gbk", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
+    command = args.get("command")
+    if not isinstance(command, str) or not command.strip():
+        raise ToolError("command must be a non-empty string")
+    timeout_ms = int(args.get("timeout_ms", 60_000) or 60_000)
+    timeout_s = max(0.1, timeout_ms / 1000.0)
+    try:
+        # 评审 B13(b)：按 bytes 收，再自己解码。写死 utf-8 会让中文 cmd 输出全乱码。
+        completed = subprocess.run(
+            command,
+            shell=True,
+            cwd=str(ctx.workspace),
+            capture_output=True,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial = _decode_output(exc.stdout) + _decode_output(exc.stderr)
+        raise ToolError(
+            f"command timed out after {timeout_ms}ms; partial output:\n{partial}"
+        ) from exc
+
+    stdout = _decode_output(completed.stdout)
+    stderr = _decode_output(completed.stderr)
+    parts = []
+    if stdout:
+        parts.append(stdout.rstrip("\n"))
+    if stderr:
+        parts.append(f"[stderr]\n{stderr.rstrip(chr(10))}")
+    body = "\n".join(parts) if parts else "(no output)"
+    if completed.returncode != 0:
+        raise ToolError(f"exit code {completed.returncode}\n{body}")
+    return body
+
+
+# --------------------------------------------------------------------------- #
+# 默认工具集
+# --------------------------------------------------------------------------- #
+
+
+def default_registry() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register(
+        ToolSpec(
+            name="read",
+            description="Read a text file with line numbers. Use offset/limit for long files.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path relative to the workspace"},
+                    "offset": {
+                        "type": "integer",
+                        "description": "1-based first line",
+                        "default": 1,
+                    },
+                    "limit": {"type": "integer", "description": "Max lines", "default": 2000},
+                },
+                "required": ["path"],
+            },
+            risk="read",
+            handler=_read,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="write",
+            description="Create or overwrite a file with the given content.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+            risk="write",
+            handler=_write,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="edit",
+            description=(
+                "Replace an exact string in a file. "
+                "old_string must be unique unless replace_all."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_string": {"type": "string"},
+                    "new_string": {"type": "string"},
+                    "replace_all": {"type": "boolean", "default": False},
+                },
+                "required": ["path", "old_string", "new_string"],
+            },
+            risk="write",
+            handler=_edit,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="grep",
+            description="Regex search across files. Returns path:line:content.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string", "default": "."},
+                    "include": {"type": "string", "description": "filename glob, e.g. *.py"},
+                    "limit": {"type": "integer", "default": 250},
+                },
+                "required": ["pattern"],
+            },
+            risk="read",
+            handler=_grep,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="bash",
+            description="Run a shell command in the workspace. Use for tests and git.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "timeout_ms": {"type": "integer", "default": 60000},
+                },
+                "required": ["command"],
+            },
+            risk="danger",
+            handler=_bash,
+        )
+    )
+    return registry

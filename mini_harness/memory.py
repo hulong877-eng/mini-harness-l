@@ -1,0 +1,121 @@
+"""M5：双载体记忆。DocStore = 约定文件。
+
+三种 doc_mode（对应评审 §3.2 的六臂设计）：
+  - `none`       不进上下文（L / LC 臂）
+  - `volatile`   作为首条 user 消息进 history，因此会被压缩摘掉（Dv / DvC 臂）
+  - `persistent` 拼进 system，免疫压缩（Dp / DpC 臂）
+
+`doc_text()` 总是读文件并更新 stats：这样"如果有 doc 会是多少 token"这个反事实
+成本能被记录下来。但要和"真正注入的成本"分开记（评审 B13-m）。
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+# 默认 16KB。参考 DSH 的 agent 指令预算（64KB），本项目取其 1/4：
+# 约定文件是每轮固定成本，64KB 中文约 16k token，会直接压死短任务。
+DEFAULT_DOC_MAX_BYTES = 16_000
+
+DOC_MODES = ("none", "volatile", "persistent")
+
+
+@dataclass
+class DocStore:
+    workspace: Path
+    home_notes: Path | None = None
+    max_bytes: int = DEFAULT_DOC_MAX_BYTES
+
+    def __post_init__(self) -> None:
+        self.workspace = Path(self.workspace).resolve()
+        if self.home_notes is None:
+            self.home_notes = Path.home() / ".mini-harness" / "NOTES.md"
+        self.last_stats: dict = {
+            "bytes": 0,
+            "tokens": 0,
+            "truncated": False,
+            "sources": [],
+        }
+
+    @property
+    def workspace_doc(self) -> Path:
+        return self.workspace / "AGENTS.md"
+
+    def load(self) -> str:
+        from .log import estimate_text_tokens
+
+        chunks: list[str] = []
+        sources: list[str] = []
+        for path, label in ((self.workspace_doc, "workspace"), (self.home_notes, "user")):
+            if path is None or not path.is_file():
+                continue
+            # utf-8-sig：Windows 编辑器常带 BOM，否则模型会看到开头的 \ufeff。
+            text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
+            if not text:
+                continue
+            chunks.append(f"<!-- 约定文件来源：{label} ({path.name}) -->\n{text}")
+            sources.append(label)
+
+        joined = "\n\n".join(chunks)
+        truncated = False
+        encoded = joined.encode("utf-8")
+        if len(encoded) > self.max_bytes:
+            joined = encoded[: self.max_bytes].decode("utf-8", errors="ignore")
+            joined += "\n\n<!-- truncated: doc exceeded max_bytes -->"
+            truncated = True
+
+        self.last_stats = {
+            "bytes": len(joined.encode("utf-8")),
+            "tokens": estimate_text_tokens(joined),
+            "truncated": truncated,
+            "sources": sources,
+        }
+        return joined
+
+    def append_note(self, text: str) -> None:
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("note text must not be empty")
+        stamp = time.strftime("%Y-%m-%d %H:%M")
+        # P1-4：和 tools._edit 同一个坑——read_text/write_text 会把 CRLF 规范成 LF。
+        # 这里也走 read_bytes → 归一化 → 恢复原 EOL → write_bytes。
+        raw = self.workspace_doc.read_bytes() if self.workspace_doc.exists() else b""
+        had_bom = raw.startswith(b"\xef\xbb\xbf")
+        decoded = raw.decode("utf-8-sig", errors="replace")
+        original_eol = "\r\n" if "\r\n" in decoded else "\n"
+        normalized = decoded.replace("\r\n", "\n").replace("\r", "\n")
+        if not normalized.strip():
+            normalized = "# 项目约定\n"
+        updated = f"{normalized.rstrip(chr(10))}\n\n- {text}  <!-- {stamp} -->\n"
+        if original_eol != "\n":
+            updated = updated.replace("\n", original_eol)
+        data = updated.encode("utf-8")
+        if had_bom:
+            data = b"\xef\xbb\xbf" + data
+        self.workspace_doc.write_bytes(data)
+
+    def stats(self) -> dict:
+        return dict(self.last_stats)
+
+
+class MemoryManager:
+    def __init__(self, doc: DocStore, doc_mode: str = "persistent") -> None:
+        if doc_mode not in DOC_MODES:
+            raise ValueError(f"doc_mode must be one of {DOC_MODES}")
+        self.doc = doc
+        self.doc_mode = doc_mode
+
+    @property
+    def doc_enabled(self) -> bool:
+        return self.doc_mode != "none"
+
+    def doc_text(self) -> str:
+        """总是加载：stats 需要记录"反事实成本"。是否注入由 doc_mode 决定。"""
+        return self.doc.load()
+
+    def doc_text_for_system(self) -> str:
+        """只有 persistent 模式才进 system。"""
+        text = self.doc.load()
+        return text if self.doc_mode == "persistent" else ""

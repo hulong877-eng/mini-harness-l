@@ -1,0 +1,323 @@
+"""M1：只追加事件日志与唯一的 history 投影。
+
+投影支持两种表面替换（都能被重新派生）：
+  1. `tool_result` 的 1:1 内容替换（prune 用）：新事件带 `replaces_seq`。
+  2. 压缩的 N:1 范围替换：`compaction_summary.shadowed_seqs` 记录被遮蔽的 seq，
+     checkpoint 是一条 `source=checkpoint` 的 `user_message`，插在
+     `min(shadowed_seqs)` 的原位置（锚点法，不按 seq 数值比较位置）。
+
+崩溃恢复（评审死穴 2）：
+进程在 `assistant_message` 之后、`tool_result` 之前被杀，日志里会留下无配对的
+tool_call。DSH 的做法是"在失败步骤里记录缺失的工具结果"——这里在打开日志时补齐，
+把缺失结果作为 `is_error=True` 的事实追加进去。日志仍然只追加，不修改历史。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .events import Event, EventSchemaError, make_event
+
+Message = dict[str, Any]
+
+MISSING_RESULT_TEXT = (
+    "(no result recorded: the process was interrupted before this tool finished)"
+)
+
+
+class UnpairedToolCallError(ValueError):
+    """某个 tool_call 没有配对的 tool_result —— 写得进日志就是 bug。"""
+
+
+def estimate_text_tokens(text: str) -> int:
+    """启发式估算：CJK 约 1.5 字符/token，其余约 4 字符/token。
+
+    这不是 tokenizer。已知对 JSON Schema 和代码低估约 15%。
+    用途只有两个：判断是否触发压缩、以及把剪枝预算换算成字符。
+    报表一律用 API 返回的 usage。
+    """
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    other = len(text) - cjk
+    return math.ceil(other / 4 + cjk / 1.5)
+
+
+@dataclass
+class Block:
+    seqs: list[int]
+    message: Message
+    tokens: int = 0
+
+
+@dataclass
+class LogStore:
+    path: Path
+    events: list[Event] = field(default_factory=list)
+    repair_on_open: bool = True
+    repaired_calls: int = 0
+    _cache_seq: int = -1
+    _cache_blocks: list[Block] | None = None
+
+    def __post_init__(self) -> None:
+        self.path = Path(self.path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            self.events = self._load()
+        else:
+            self.path.touch()
+        if self.repair_on_open and self.events:
+            self.repaired_calls = self.repair_dangling_calls()
+
+    # ---------- 读 ----------
+
+    def _load(self) -> list[Event]:
+        events: list[Event] = []
+        with self.path.open("r", encoding="utf-8-sig") as handle:
+            for lineno, line in enumerate(handle, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    raw = json.loads(line)
+                    events.append(
+                        Event(
+                            seq=int(raw["seq"]),
+                            ts=float(raw["ts"]),
+                            type=str(raw["type"]),
+                            payload=dict(raw["payload"]),
+                        )
+                    )
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                    print(
+                        f"[log] skip malformed line {lineno} in {self.path.name}: {exc}",
+                        file=sys.stderr,
+                    )
+        # P1-2：这个日志假设单写者。两个实例同开会静默写出重复 seq，
+        # 而整个投影都假设 seq 唯一——所以在打开时就大声失败，别等到投影错乱。
+        seqs = [event.seq for event in events]
+        if len(set(seqs)) != len(seqs):
+            duplicates = sorted({seq for seq in seqs if seqs.count(seq) > 1})
+            raise ValueError(
+                f"duplicate seq {duplicates[:5]} in {self.path.name}: "
+                "the log has more than one writer (only one process may append)"
+            )
+        return events
+
+    def read(self) -> list[Event]:
+        return list(self.events)
+
+    def last_seq(self) -> int:
+        return self.events[-1].seq if self.events else 0
+
+    # ---------- 写 ----------
+
+    def append(self, event_type: str, payload: dict[str, Any]) -> Event:
+        event = make_event(self.last_seq() + 1, event_type, payload)
+        line = json.dumps(
+            {
+                "seq": event.seq,
+                "ts": event.ts,
+                "type": event.type,
+                "payload": event.payload,
+            },
+            ensure_ascii=False,
+        )
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+            handle.flush()
+        self.events.append(event)
+        self._cache_seq = -1
+        self._cache_blocks = None
+        return event
+
+    # ---------- 崩溃修复 ----------
+
+    def dangling_calls(self) -> list[dict[str, Any]]:
+        """返回所有没有配对结果的 tool_call（按日志顺序）。"""
+        completed = {
+            event.payload["call_id"]
+            for event in self.events
+            if event.type == "tool_result"
+        }
+        dangling: list[dict[str, Any]] = []
+        for event in self.events:
+            if event.type != "assistant_message":
+                continue
+            for call in event.payload.get("tool_calls") or []:
+                if call["call_id"] not in completed:
+                    dangling.append(call)
+        return dangling
+
+    def repair_dangling_calls(self) -> int:
+        """把缺失的工具结果作为事实追加进日志。幂等：修完再调用返回 0。"""
+        repaired = 0
+        for call in self.dangling_calls():
+            self.append(
+                "tool_result",
+                {
+                    "call_id": call["call_id"],
+                    "name": call.get("name", ""),
+                    "content": MISSING_RESULT_TEXT,
+                    "is_error": True,
+                    "truncated": False,
+                    "duration_ms": 0,
+                    "synthesized": "crash_recovery",
+                },
+            )
+            repaired += 1
+        return repaired
+
+    # ---------- 投影 ----------
+
+    def derive_blocks(self) -> list[Block]:
+        if self._cache_blocks is not None and self._cache_seq == self.last_seq():
+            return self._cache_blocks
+        blocks = self._derive_blocks_uncached()
+        self._cache_blocks = blocks
+        self._cache_seq = self.last_seq()
+        return blocks
+
+    def _derive_blocks_uncached(self) -> list[Block]:
+        replaced: dict[int, Event] = {}
+        skip: set[int] = set()
+        for event in self.events:
+            if event.type == "tool_result":
+                origin = event.payload.get("replaces_seq")
+                if isinstance(origin, int):
+                    replaced[origin] = event
+                    skip.add(event.seq)
+
+        shadowed: set[int] = set()
+        for event in self.events:
+            if event.type == "compaction_summary":
+                shadowed.update(int(s) for s in event.payload["shadowed_seqs"])
+
+        anchors: dict[int, Event] = {}
+        for event in self.events:
+            if event.type == "user_message" and event.payload.get("source") == "checkpoint":
+                seqs = [int(s) for s in event.payload.get("shadowed_seqs") or []]
+                if seqs:
+                    anchors[min(seqs)] = event
+
+        blocks: list[Block] = []
+        for event in self.events:
+            if event.seq in skip:
+                continue
+            if event.seq in shadowed:
+                anchor = anchors.get(event.seq)
+                if anchor is not None:
+                    blocks.append(
+                        Block([event.seq], {"role": "user", "content": anchor.payload["text"]})
+                    )
+                continue
+            if event.seq in replaced:
+                blocks.append(Block([event.seq], _tool_message(replaced[event.seq])))
+                continue
+            if event.type == "user_message":
+                blocks.append(
+                    Block([event.seq], {"role": "user", "content": event.payload["text"]})
+                )
+            elif event.type == "notice":
+                blocks.append(
+                    Block([event.seq], {"role": "user", "content": event.payload["text"]})
+                )
+            elif event.type == "assistant_message":
+                blocks.append(Block([event.seq], _assistant_message(event)))
+            elif event.type == "tool_result":
+                blocks.append(Block([event.seq], _tool_message(event)))
+
+        for block in blocks:
+            block.tokens = _message_tokens(block.message)
+        self._validate_pairing(blocks)
+        return blocks
+
+    def derive_messages(self) -> list[Message]:
+        return [block.message for block in self.derive_blocks()]
+
+    def _validate_pairing(self, blocks: list[Block]) -> None:
+        """每个 tool_call 必须有配对结果，且结果必须紧跟在其 assistant 之后成组出现。"""
+        index = 0
+        while index < len(blocks):
+            message = blocks[index].message
+            if message.get("role") != "assistant":
+                index += 1
+                continue
+            # 消息是 OpenAI 线格式：tool_call 的 id 在 "id" 上，不是 "call_id"。
+            expected = [
+                call.get("id") or call.get("call_id")
+                for call in message.get("tool_calls") or []
+            ]
+            if not expected:
+                index += 1
+                continue
+            seen: list[str] = []
+            cursor = index + 1
+            while cursor < len(blocks) and blocks[cursor].message.get("role") == "tool":
+                seen.append(blocks[cursor].message["tool_call_id"])
+                cursor += 1
+            if sorted(seen) != sorted(expected):
+                raise UnpairedToolCallError(
+                    f"assistant at seq {blocks[index].seqs[0]} declares "
+                    f"{expected} but found results {seen}"
+                )
+            index = cursor
+
+    # ---------- 度量 ----------
+
+    def estimate_tokens(self) -> int:
+        return sum(block.tokens for block in self.derive_blocks())
+
+    def surface_seqs(self) -> list[int]:
+        return [seq for block in self.derive_blocks() for seq in block.seqs]
+
+
+def _assistant_message(event: Event) -> Message:
+    calls = event.payload["tool_calls"]
+    message: Message = {"role": "assistant", "content": event.payload.get("text") or ""}
+    if calls:
+        message["tool_calls"] = [
+            {
+                "id": call["call_id"],
+                "type": "function",
+                "function": {
+                    "name": call["name"],
+                    "arguments": json.dumps(call.get("arguments") or {}, ensure_ascii=False),
+                },
+            }
+            for call in calls
+        ]
+    return message
+
+
+def _tool_message(event: Event) -> Message:
+    return {
+        "role": "tool",
+        "tool_call_id": event.payload["call_id"],
+        "content": event.payload["content"],
+    }
+
+
+def _message_tokens(message: Message) -> int:
+    total = estimate_text_tokens(str(message.get("content") or ""))
+    for call in message.get("tool_calls") or []:
+        total += estimate_text_tokens(call["function"]["arguments"])
+        total += estimate_text_tokens(call["function"]["name"])
+    return total
+
+
+__all__ = [
+    "Block",
+    "Event",
+    "EventSchemaError",
+    "LogStore",
+    "MISSING_RESULT_TEXT",
+    "Message",
+    "UnpairedToolCallError",
+    "estimate_text_tokens",
+]
