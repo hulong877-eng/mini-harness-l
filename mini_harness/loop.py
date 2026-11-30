@@ -115,9 +115,12 @@ class AgentLoop:
             if compaction:
                 compactions.append(compaction)
 
-            system = BASE_SYSTEM_PROMPT
-            if self.config.doc_mode == "persistent" and doc_text:
-                system = f"{doc_text}\n\n{BASE_SYSTEM_PROMPT}"
+            # 注入决策的唯一来源（P1：原先 loop 自己判 doc_mode，
+            # 导致 MemoryManager.doc_text_for_system 成了没人调用的死代码）
+            system_doc = self.memory.doc_text_for_system(doc_text)
+            system = (
+                f"{system_doc}\n\n{BASE_SYSTEM_PROMPT}" if system_doc else BASE_SYSTEM_PROMPT
+            )
 
             messages = [{"role": "system", "content": system}, *self.log.derive_messages()]
             tools = self.registry.schemas()

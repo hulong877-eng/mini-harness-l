@@ -121,7 +121,11 @@ class MemoryManager:
         """总是加载：stats 需要记录"反事实成本"。是否注入由 doc_mode 决定。"""
         return self.doc.load()
 
-    def doc_text_for_system(self) -> str:
-        """只有 persistent 模式才进 system。"""
-        text = self.doc.load()
-        return text if self.doc_mode == "persistent" else ""
+    def doc_text_for_system(self, preloaded: str | None = None) -> str:
+        """只有 persistent 模式才进 system。
+
+        `preloaded` 由调用方传入本轮已经读好的文本，避免每步重复读盘。
+        """
+        if self.doc_mode != "persistent":
+            return ""
+        return preloaded if preloaded is not None else self.doc.load()

@@ -337,11 +337,15 @@ class MemoryTests(unittest.TestCase):
         store = DocStore(workspace=self.dir, home_notes=self.dir / "none.md")
         self.assertNotIn("\ufeff", store.load())
 
-    def test_arm_l_hides_doc_but_reports_cost(self):
+    def test_none_mode_does_not_inject_and_does_not_load(self):
+        """doc_mode=none：不进 system，也不产生"读过盘"的副作用。"""
         (self.dir / "AGENTS.md").write_text("约定内容", encoding="utf-8")
         doc = DocStore(workspace=self.dir, home_notes=self.dir / "none.md")
         memory = MemoryManager(doc=doc, doc_mode="none")
         self.assertEqual(memory.doc_text_for_system(), "")
+        self.assertEqual(memory.doc.stats()["tokens"], 0)
+        # 成本计量走显式的 doc_text()，不再靠 doc_text_for_system 的副作用
+        self.assertGreater(memory.doc_text(), "")
         self.assertGreater(memory.doc.stats()["tokens"], 0)
 
 
