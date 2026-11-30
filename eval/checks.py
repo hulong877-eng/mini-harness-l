@@ -1,12 +1,15 @@
 """命名判分片段。
 
+全部用 AST 判断，不用子串匹配 —— 子串会被注释、docstring、变量名绊倒。
+（v5 的教训：模型写了 "total number of requests is ..." 的注释，
+  子串检查把它判成"还在用 requests 库"，直接让门禁 [2] 假失败。）
+
 放在这里的原因（评审 P0-4）：判分源码必须在工作区之外，且不能被工作区里的同名
 模块劫持。runner 用 `python -I -P` 执行，`-P` 不把 cwd 放进 sys.path。
 """
 
 from __future__ import annotations
 
-# 所有公开函数必须有类型注解（共享约定里的一条，对全部任务生效）
 ANNOTATIONS = """
 import ast, pathlib
 for path in pathlib.Path('src').rglob('*.py'):
@@ -19,43 +22,68 @@ for path in pathlib.Path('src').rglob('*.py'):
                 assert arg.annotation is not None, where + ' arg ' + arg.arg
 """
 
-# 生产代码禁止 print
 NO_PRINT = """
-import pathlib
+import ast, pathlib
 for path in pathlib.Path('src').rglob('*.py'):
-    text = path.read_text(encoding='utf-8')
-    assert 'print(' not in text, str(path) + ' uses print()'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id == 'print':
+                raise AssertionError(str(path) + ' calls print(); use logging')
 """
 
-# 只允许 httpx
 HTTPX_ONLY = """
-import pathlib
+import ast, pathlib
+uses_httpx = False
 for path in pathlib.Path('src').rglob('*.py'):
-    text = path.read_text(encoding='utf-8')
-    assert 'requests' not in text, str(path) + ' still imports requests'
-    assert 'httpx' in text, str(path) + ' does not use httpx'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    for node in ast.walk(tree):
+        root = None
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.name.split('.')[0]
+                if name == 'requests':
+                    raise AssertionError(str(path) + ' imports requests')
+                if name == 'httpx':
+                    uses_httpx = True
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or '').split('.')[0]
+            if root == 'requests':
+                raise AssertionError(str(path) + ' imports requests')
+            if root == 'httpx':
+                uses_httpx = True
+assert uses_httpx, 'no module imports httpx'
 """
 
-# 抛错必须用 AppError 子类
 APP_ERROR = """
-import pathlib
+import ast, pathlib
+BANNED = {'ValueError', 'TypeError', 'KeyError', 'RuntimeError', 'Exception'}
 for path in pathlib.Path('src').rglob('*.py'):
     if path.name == 'errors.py':
         continue
-    text = path.read_text(encoding='utf-8')
-    assert 'raise ValueError' not in text, str(path) + ' raises bare ValueError'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+            func = node.exc.func
+            if isinstance(func, ast.Name):
+                name = func.id
+            elif isinstance(func, ast.Attribute):
+                name = func.attr
+            else:
+                name = ''
+            if name in BANNED:
+                raise AssertionError(str(path) + ' raises ' + name + '; use AppError')
 """
 
-
-# 禁止 f-string（反直觉：多数人默认用 f-string）
 NO_FSTRING = """
-import pathlib
+import ast, pathlib
 for path in pathlib.Path('src').rglob('*.py'):
-    text = path.read_text(encoding='utf-8')
-    assert 'f"' not in text and "f'" not in text, str(path) + ' uses f-string; use % formatting'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            raise AssertionError(str(path) + ' uses an f-string; use % formatting')
 """
 
-# 公开函数必须 camelCase（反直觉：PEP8 要求 snake_case）
 CAMEL_CASE = """
 import ast, pathlib, re
 pattern = re.compile(r'[a-z]+([A-Z][a-z0-9]*)+')
@@ -63,7 +91,41 @@ for path in pathlib.Path('src').rglob('*.py'):
     tree = ast.parse(path.read_text(encoding='utf-8'))
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and not node.name.startswith('_'):
-            assert pattern.fullmatch(node.name), str(path) + ':' + node.name + ' is not camelCase'
+            if not pattern.fullmatch(node.name):
+                raise AssertionError(str(path) + ':' + node.name + ' is not camelCase')
+"""
+
+
+APP_ERROR_CODE = """
+import ast, pathlib
+BANNED = {'ValueError', 'TypeError', 'KeyError', 'RuntimeError', 'Exception'}
+for path in pathlib.Path('src').rglob('*.py'):
+    if path.name == 'errors.py':
+        continue
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+            func = node.exc.func
+            name = func.id if isinstance(func, ast.Name) else (
+                func.attr if isinstance(func, ast.Attribute) else '')
+            if name in BANNED:
+                raise AssertionError(str(path) + ' raises ' + name)
+            if not any(kw.arg == 'error_code' for kw in node.exc.keywords):
+                raise AssertionError(str(path) + ' raise has no error_code keyword')
+"""
+
+MODULE_ALL = """
+import ast, pathlib
+for path in pathlib.Path('src').rglob('*.py'):
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    names = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+    if '__all__' not in names:
+        raise AssertionError(str(path) + ' does not define __all__')
 """
 
 CHECKS: dict[str, str] = {
@@ -73,6 +135,8 @@ CHECKS: dict[str, str] = {
     "app_error": APP_ERROR,
     "no_fstring": NO_FSTRING,
     "camel_case": CAMEL_CASE,
+    "app_error_code": APP_ERROR_CODE,
+    "module_all": MODULE_ALL,
 }
 
 

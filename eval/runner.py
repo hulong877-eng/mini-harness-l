@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from mini_harness import ARMS, Config, LLMResponse, MockLLM, build_agent
@@ -140,7 +141,8 @@ def home_notes_fingerprint(config: Config) -> str:
 
 
 def build_env_fingerprint(
-    config: Config, tasks_sha: str, seed: int, reps: int, plan_sha: str | None
+    config: Config, tasks_sha: str, seed: int, reps: int, plan_sha: str | None,
+    batch_id: str,
 ) -> dict:
     """R2：没有这段，两周后无法复现，也无法分辨两批数据。"""
     return {
@@ -162,6 +164,7 @@ def build_env_fingerprint(
         "seed": seed,
         "reps": reps,
         "plan_sha256": plan_sha,
+        "batch_id": batch_id,
     }
 
 
@@ -177,6 +180,7 @@ def run_one(
     tasks_sha: str | None = None,
     reps: int = 1,
     plan_sha256: str | None = None,
+    batch_id: str = "batch-unknown",
 ) -> dict:
     config = Config.from_env(Path("."), arm=arm)
     tasks_sha = tasks_sha or tasks_fingerprint()
@@ -233,7 +237,7 @@ def run_one(
         if Path(agent.log.path).exists():
             shutil.copy2(agent.log.path, session_copy)
 
-        env = build_env_fingerprint(config, tasks_sha, seed, reps, plan_sha256)
+        env = build_env_fingerprint(config, tasks_sha, seed, reps, plan_sha256, batch_id)
         env["model_served"] = model_served
 
         record = {
@@ -287,12 +291,24 @@ def build_plan(arms: list[str], tasks: list[dict], reps: int, seed: int) -> list
     return plan
 
 
+def _report_line(done: int, total: int, record: dict) -> None:
+    print(
+        f"[{done}/{total}] {record['arm']:4s} {record['task_id']:10s} rep{record['rep']} "
+        f"func={record['functional_ok']!s:5s} conv={record['convention_ok']!s:5s} "
+        f"steps={record['steps']} tokens={record['prompt_tokens']} "
+        f"comp={record['compactions']}",
+        flush=True,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="eval.runner")
     parser.add_argument("--arms", nargs="*", default=["L", "LC", "Dv", "Dp", "DvC", "DpC"])
     parser.add_argument("--tasks", nargs="*", default=None)
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0, help="打散跑序的随机种子")
+    parser.add_argument("--jobs", type=int, default=1, help="并发执行的运行数")
+    parser.add_argument("--batch-id", default=None, help="批次号，默认按时间生成")
     parser.add_argument("--mock", action="store_true", help="只验管道，结果无意义")
     parser.add_argument("--out", default=str(DEFAULT_RESULTS))
     parser.add_argument("--tasks-file", default=str(DEFAULT_TASKS))
@@ -319,37 +335,55 @@ def main(argv: list[str] | None = None) -> int:
     tasks_sha = tasks_fingerprint(tasks_file)
     plan = build_plan(list(args.arms), tasks, args.reps, args.seed)
     plan_sha = plan_fingerprint(plan)
+    batch_id = args.batch_id or time.strftime("batch-%Y%m%d-%H%M%S")
     print(
         f"计划 {len(plan)} 次运行（{len(tasks)} 任务 × {len(args.arms)} 臂 × {args.reps} 次）"
-        f" · seed={args.seed} · tasks={tasks_sha[:12]} · plan={plan_sha[:12]}"
+        f" · seed={args.seed} · tasks={tasks_sha[:12]} · plan={plan_sha[:12]} · {batch_id}"
     )
 
+    results_root = Path(args.out)
+    total = len(plan)
     done = 0
     failures = 0
-    for arm, task, rep in plan:
-        done += 1
-        try:
-            record = run_one(
-                task,
-                arm,
-                rep,
-                mock=args.mock,
-                results_root=Path(args.out),
-                seed=args.seed,
-                tasks_sha=tasks_sha,
-                reps=args.reps,
-                plan_sha256=plan_sha,
-            )
-        except Exception as exc:  # noqa: BLE001 —— 单条失败不能中断整个矩阵
-            failures += 1
-            print(f"[{done}/{len(plan)}] {arm} {task['id']} rep{rep} ERROR {exc}")
-            continue
-        print(
-            f"[{done}/{len(plan)}] {arm:4s} {task['id']:10s} rep{rep} "
-            f"func={record['functional_ok']!s:5s} conv={record['convention_ok']!s:5s} "
-            f"steps={record['steps']} tokens={record['prompt_tokens']} "
-            f"comp={record['compactions']}"
+
+    def execute(item):
+        arm, task, rep = item
+        return run_one(
+            task,
+            arm,
+            rep,
+            mock=args.mock,
+            results_root=results_root,
+            seed=args.seed,
+            tasks_sha=tasks_sha,
+            reps=args.reps,
+            plan_sha256=plan_sha,
+            batch_id=batch_id,
         )
+
+    if args.jobs <= 1:
+        for item in plan:
+            done += 1
+            try:
+                record = execute(item)
+            except Exception as exc:  # noqa: BLE001
+                failures += 1
+                print(f"[{done}/{total}] {item[0]} {item[1]['id']} rep{item[2]} ERROR {exc}")
+                continue
+            _report_line(done, total, record)
+    else:
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            futures = {pool.submit(execute, item): item for item in plan}
+            for future in as_completed(futures):
+                item = futures[future]
+                done += 1
+                try:
+                    record = future.result()
+                except Exception as exc:  # noqa: BLE001
+                    failures += 1
+                    print(f"[{done}/{total}] {item[0]} {item[1]['id']} rep{item[2]} ERROR {exc}")
+                    continue
+                _report_line(done, total, record)
     print(f"\n完成 {done - failures}/{len(plan)}，失败 {failures}")
     return 0 if failures == 0 else 1
 

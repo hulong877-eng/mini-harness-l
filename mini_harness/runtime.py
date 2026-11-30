@@ -123,6 +123,14 @@ class Config:
             headroom_tokens=(
                 int(os.environ["MINI_HEADROOM"]) if "MINI_HEADROOM" in os.environ else None
             ),
+            # 压测压缩机制时需要把窗口调小，这两个也必须能从环境覆盖，
+            # 否则 W 一小、预算立刻为负，Config 直接拒绝启动。
+            output_reserve=int(os.environ.get("MINI_OUTPUT_RESERVE", "8000")),
+            max_output_tokens=(
+                int(os.environ["MINI_MAX_OUTPUT_TOKENS"])
+                if "MINI_MAX_OUTPUT_TOKENS" in os.environ
+                else None
+            ),
         )
 
 

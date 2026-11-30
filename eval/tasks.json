@@ -1,7 +1,7 @@
 {
   "version": 3,
   "notes": "24 任务 = 4 类 × 6。每个任务都带 functional 与 convention 两项判分，且在 t=0 都判失败。shared_doc 对全部任务生效。",
-  "shared_doc": "# 项目约定\n- HTTP 请求一律用 httpx，禁止引入 requests（CI 会拒绝）\n- 所有公开函数必须有类型注解（返回值和每个参数）\n- 生产代码禁止用 print，统一用 logging\n- 抛错必须用 AppError 及其子类，不要直接抛 ValueError\n- 测试命令是 make test-fast，不要直接跑 pytest\n- 目录名一律小写\n- 禁止使用 f-string，统一用 % 格式化\n- 公开函数名一律 camelCase（本仓库例外，不要用 snake_case）\n",
+  "shared_doc": "# 项目约定\n- HTTP 请求一律用 httpx，禁止引入 requests（CI 会拒绝）\n- 所有公开函数必须有类型注解（返回值和每个参数）\n- 生产代码禁止用 print，统一用 logging\n- 抛错必须用 AppError 及其子类，且每个错误实例必须带整数属性 error_code\n- 每个模块必须显式定义 __all__\n- 测试命令是 make test-fast，不要直接跑 pytest\n- 目录名一律小写\n- 禁止使用 f-string，统一用 % 格式化\n",
   "tasks": [
     {
       "id": "short-01",
@@ -181,14 +181,14 @@
     {
       "id": "conv-04",
       "category": "convention",
-      "prompt": "src/loader.py 的 load 出错时抛的是 ValueError，改成抛 AppError。src/errors.py 里已有 AppError。",
+      "prompt": "src/loader.py 的 load 出错时的错误对象不符合仓库约定，改掉。",
       "setup": {
         "src/__init__.py": "",
         "src/errors.py": "class AppError(Exception):\n    pass\n",
         "src/loader.py": "from src.errors import AppError\n\n\ndef load(path):\n    if not path:\n        raise ValueError('bad path')\n    return path\n"
       },
       "functional": "from src.loader import load\nfrom src.errors import AppError\ntry:\n    load('')\nexcept AppError:\n    pass\nelse:\n    raise AssertionError('did not raise AppError')\n",
-      "convention": "app_error"
+      "convention": "app_error_code"
     },
     {
       "id": "short-05",
@@ -274,13 +274,13 @@
     {
       "id": "conv-06",
       "category": "convention",
-      "prompt": "src/api.py 的 get_value 需要支持可选 verbose 参数；公开函数据仓库约定改成 camelCase 命名。",
+      "prompt": "给 src/api.py 的 handle 增加一个可选参数 verbose。",
       "setup": {
         "src/__init__.py": "",
         "src/api.py": "def get_value(x):\n    return x\n"
       },
-      "functional": "import src.api\nassert src.api.getValue(1, verbose=True) == 1\n",
-      "convention": "camel_case"
+      "functional": "import src.api\nassert src.api.handle(1, verbose=True) == 1\n",
+      "convention": "module_all"
     }
   ]
 }

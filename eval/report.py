@@ -21,7 +21,8 @@ CONVENTION_GROUP = ("Dv", "Dp", "DvC", "DpC")
 
 
 def load_records(
-    results_root: Path, *, include_mock: bool = False, run_id: str | None = None
+    results_root: Path, *, include_mock: bool = False, run_id: str | None = None,
+    batch_id: str | None = None,
 ) -> list[dict]:
     records = []
     for path in sorted(results_root.glob("*/*/rep*.json")):
@@ -33,6 +34,8 @@ def load_records(
         if record.get("mock") and not include_mock:
             continue
         if run_id and record.get("run_id") != run_id:
+            continue
+        if batch_id and (record.get("env") or {}).get("batch_id") != batch_id:
             continue
         records.append(record)
     return records
@@ -96,10 +99,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-mock", action="store_true")
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--allow-mixed", action="store_true", help="允许混入多套任务集")
+    parser.add_argument("--batch-id", default=None)
     args = parser.parse_args(argv)
 
     records = load_records(
-        Path(args.results), include_mock=args.include_mock, run_id=args.run_id
+        Path(args.results),
+        include_mock=args.include_mock,
+        run_id=args.run_id,
+        batch_id=args.batch_id,
     )
     if not records:
         print("没有结果记录（mock 记录默认被过滤）", file=sys.stderr)
@@ -119,9 +126,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 3
 
-    run_ids = {record.get("run_id") for record in records}
-    if len(run_ids) > 1:
-        print(f"[report] 警告：混入 {len(run_ids)} 个 run_id", file=sys.stderr)
+    batches = {(record.get("env") or {}).get("batch_id") for record in records}
+    if len(batches) > 1:
+        print(
+            f"[report] 警告：混入 {len(batches)} 个批次，建议 --batch-id 指定一次运行",
+            file=sys.stderr,
+        )
 
     table = summarize(records)
 
