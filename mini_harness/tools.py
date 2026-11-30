@@ -231,11 +231,16 @@ def safe_path(workspace: Path, raw: str) -> Path:
         raise ToolError("path must be a non-empty string")
     candidate = (workspace / raw).resolve()
     try:
-        candidate.relative_to(workspace)
+        relative = candidate.relative_to(workspace)
     except ValueError as exc:
         raise ToolError(
             f"path escapes workspace: {raw!r}; allowed root is {workspace}"
         ) from exc
+    # R3：状态目录是审计证据，被测者不能写。这里硬拒绝，不看审批策略。
+    if relative.parts and relative.parts[0] == ".mini-harness":
+        raise ToolError(
+            "refuse to touch .mini-harness/: it holds the audit log and is not part of the workspace"
+        )
     return candidate
 
 

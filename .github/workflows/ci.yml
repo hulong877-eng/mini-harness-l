@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    # 双平台：这个项目有 Windows 专有的坑（换行、编码、路径），单平台会放过一半。
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: unit + contract tests
+        run: python -m unittest discover -s tests -t . -v
+
+      - name: compileall
+        run: python -m compileall -q mini_harness eval
+
+      - name: offline calibration gates
+        run: python -m eval.calibrate --offline
+
+      - name: smoke (offline, 6 assertions)
+        run: python -m mini_harness smoke
+
+      - name: LF / BOM hygiene
+        shell: python
+        run: |
+          import pathlib, sys
+          bad = []
+          for pattern in ("**/*.py", "**/*.json", "**/*.md", "**/*.toml"):
+              for path in pathlib.Path(".").glob(pattern):
+                  if "node_modules" in str(path) or ".git" in str(path):
+                      continue
+                  raw = path.read_bytes()
+                  if b"\r\n" in raw:
+                      bad.append(f"CRLF: {path}")
+                  if raw.startswith(b"\xef\xbb\xbf"):
+                      bad.append(f"BOM: {path}")
+          print("\n".join(bad) if bad else "hygiene ok")
+          sys.exit(1 if bad else 0)

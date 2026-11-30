@@ -1,13 +1,15 @@
 """评测 runner：跑任务矩阵，落地每条记录。
 
-评审 v2 修正：
-- P0-1 共享 `shared_doc`：所有任务都带同一份 AGENTS.md，否则 doc 效应只有 n=2。
-        注意 doc_mode == "none" 的臂会把 AGENTS.md 删掉——"文档是否存在"就是自变量。
-- P0-2 没有 convention 检查时返回 `None`，不再自动 True。
-- P0-4 判分用 `python -I -P` 执行，且先 append cwd 到 sys.path：
-        工作区里放一个 `ast.py` 也劫持不了判分。
-- P0-6 trace 复制进 results/，临时工作区在 finally 里删掉。
-- P1-3 repaired_calls 进记录，坏 run 可以事后剔除。
+复核 v3（R1–R4）修正：
+- R2 每条记录带 `env` 指纹：python/platform、关键配置、`tasks_sha256`、
+  `model_requested` / `model_served`、`arm_definition`、`home_notes`、`seed`。
+  没有指纹，两周后你无法证明这张表是用哪套任务跑出来的。
+- R3 状态目录挪到工作区之外（`results/<arm>/<task>/state-repN/`），
+  再加上工具层硬拒绝 `.mini-harness/**`，被测者改不了自己的审计日志。
+- R4 `materialize` 先对所有路径做 `safe_path` 校验，全部通过后才落盘，
+  越界任务不会留下"抛错但已写一半"的现场。
+- 随机化跑序（`--seed` 固定并记进 record）：否则所有 L 先跑、所有 DpC 最后跑，
+  API 抖动或模型快照切换会在臂之间造成系统性差异。
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import platform
+import random
 import shutil
 import subprocess
 import sys
@@ -23,6 +27,7 @@ import time
 from pathlib import Path
 
 from mini_harness import ARMS, Config, LLMResponse, MockLLM, build_agent
+from mini_harness.tools import safe_path
 
 from . import checks
 
@@ -56,14 +61,23 @@ def load_tasks(path: Path = DEFAULT_TASKS) -> list[dict]:
     return tasks
 
 
+def tasks_fingerprint(path: Path = DEFAULT_TASKS) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def materialize(workspace: Path, setup: dict[str, str], shared_doc: str | None = None) -> None:
-    """先写共享约定，再写任务自己的文件（任务可以覆盖 AGENTS.md）。"""
+    """先校验全部路径，再统一落盘（R4：越界时磁盘上不留半成品）。"""
     if shared_doc is None:
         shared_doc = load_shared_doc()
+    plan: list[tuple[str, str]] = []
     if shared_doc:
-        (workspace / "AGENTS.md").write_text(shared_doc, encoding="utf-8", newline="")
-    for relative, content in setup.items():
-        path = workspace / relative
+        plan.append(("AGENTS.md", shared_doc))
+    plan.extend(setup.items())
+
+    resolved: list[tuple[Path, str]] = [
+        (safe_path(workspace, relative), content) for relative, content in plan
+    ]
+    for path, content in resolved:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8", newline="")
 
@@ -100,6 +114,37 @@ def run_check(workspace: Path, source: str | None) -> tuple[bool | None, str]:
     return completed.returncode == 0, (stdout + stderr).strip()
 
 
+def home_notes_fingerprint(config: Config) -> str:
+    if not config.include_home_notes:
+        return "disabled"
+    path = Path.home() / ".mini-harness" / "NOTES.md"
+    if not path.is_file():
+        return "absent"
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build_env_fingerprint(config: Config, tasks_sha: str, seed: int) -> dict:
+    """R2：没有这段，两周后无法复现，也无法分辨两批数据。"""
+    return {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "context_window": config.context_window,
+        "headroom_tokens": config.headroom_tokens,
+        "output_reserve": config.output_reserve,
+        "doc_max_bytes": config.doc_max_bytes,
+        "max_steps": config.max_steps,
+        "summary_max_tokens": config.summary_max_tokens,
+        "tasks_sha256": tasks_sha,
+        "model_requested": config.model,
+        "arm_definition": {
+            "doc_mode": config.doc_mode,
+            "compaction": config.compaction_enabled,
+        },
+        "home_notes": home_notes_fingerprint(config),
+        "seed": seed,
+    }
+
+
 def run_one(
     task: dict,
     arm: str,
@@ -108,38 +153,46 @@ def run_one(
     llm=None,
     mock: bool = False,
     results_root: Path = DEFAULT_RESULTS,
+    seed: int = 0,
+    tasks_sha: str | None = None,
 ) -> dict:
     config = Config.from_env(Path("."), arm=arm)
-    tmp = Path(tempfile.mkdtemp(prefix=f"mh-{task['id']}-{arm}-r{rep}-"))
+    tasks_sha = tasks_sha or tasks_fingerprint()
+    out_dir = results_root / arm / task["id"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    workspace = Path(tempfile.mkdtemp(prefix=f"mh-{task['id']}-{arm}-r{rep}-"))
+    # R3：状态目录在结果目录里，不在被测工作区里。
+    state_dir = out_dir / f"state-rep{rep}"
+    if state_dir.exists():
+        shutil.rmtree(state_dir, ignore_errors=True)
     try:
-        materialize(tmp, task["setup"])
+        materialize(workspace, task["setup"])
         if config.doc_mode == "none":
-            # 自变量就是"文档在不在上下文里"：这条臂的 workspace 里不该有约定文件。
-            (tmp / "AGENTS.md").unlink(missing_ok=True)
-        config.workspace = tmp
+            (workspace / "AGENTS.md").unlink(missing_ok=True)
+        config.workspace = workspace
 
         protected = task.get("protected") or DEFAULT_PROTECTED
-        before = digest(tmp, protected)
+        before = digest(workspace, protected)
 
         if mock:
             llm = MockLLM([LLMResponse(text="(mock: 不做任何修改)")])
-        agent = build_agent(config, llm=llm, state_dir=tmp / ".mini-harness")
+        agent = build_agent(config, llm=llm, state_dir=state_dir)
 
         started = time.perf_counter()
         result = agent.run_turn(task["prompt"])
         wall_ms = int((time.perf_counter() - started) * 1000)
 
-        after = digest(tmp, protected)
+        after = digest(workspace, protected)
         tampered = [key for key in before if before[key] != after[key]]
 
         functional_ok, functional_detail = run_check(
-            tmp, checks.resolve(task.get("functional"))
+            workspace, checks.resolve(task.get("functional"))
         )
         convention_ok, convention_detail = run_check(
-            tmp, checks.resolve(task.get("convention"))
+            workspace, checks.resolve(task.get("convention"))
         )
         if tampered:
-            # 评审 B3：受保护文件被改，这条记录不可信，直接判失败。
             functional_ok = False
             convention_ok = False
 
@@ -147,12 +200,14 @@ def run_one(
             record for record in agent.tracer.records if record.get("kind") == "summary"
         ]
         summary = summaries[-1] if summaries else {}
+        model_served = getattr(agent.llm, "last_model", None)
 
-        out_dir = results_root / arm / task["id"]
-        out_dir.mkdir(parents=True, exist_ok=True)
         trace_copy = out_dir / f"rep{rep}.trace.jsonl"
         if Path(agent.tracer.path).exists():
             shutil.copy2(agent.tracer.path, trace_copy)
+
+        env = build_env_fingerprint(config, tasks_sha, seed)
+        env["model_served"] = model_served
 
         record = {
             "run_id": config.run_id,
@@ -160,7 +215,7 @@ def run_one(
             "category": task["category"],
             "arm": arm,
             "rep": rep,
-            "model": config.model,
+            "env": env,
             "steps": result.steps,
             "reason": result.reason,
             "functional_ok": functional_ok,
@@ -184,8 +239,19 @@ def run_one(
         )
         return record
     finally:
-        # P0-6：mkdtemp 不会自动清理；trace 已经复制到 results/，这里删干净。
-        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(workspace, ignore_errors=True)
+
+
+def build_plan(arms: list[str], tasks: list[dict], reps: int, seed: int) -> list[tuple[str, dict, int]]:
+    """(arm, task, rep) 打散。固定 seed 后可复现。"""
+    plan = [
+        (arm, task, rep)
+        for arm in arms
+        for task in tasks
+        for rep in range(1, reps + 1)
+    ]
+    random.Random(seed).shuffle(plan)
+    return plan
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -193,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--arms", nargs="*", default=["L", "LC", "Dv", "Dp", "DvC", "DpC"])
     parser.add_argument("--tasks", nargs="*", default=None)
     parser.add_argument("--reps", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=0, help="打散跑序的随机种子")
     parser.add_argument("--mock", action="store_true", help="只验管道，结果无意义")
     parser.add_argument("--out", default=str(DEFAULT_RESULTS))
     parser.add_argument("--tasks-file", default=str(DEFAULT_TASKS))
@@ -207,7 +274,8 @@ def main(argv: list[str] | None = None) -> int:
         print("缺少 MINI_API_KEY（或加 --mock 只验管道）", file=sys.stderr)
         return 2
 
-    tasks = load_tasks(Path(args.tasks_file))
+    tasks_file = Path(args.tasks_file)
+    tasks = load_tasks(tasks_file)
     if args.tasks:
         wanted = set(args.tasks)
         tasks = [task for task in tasks if task["id"] in wanted]
@@ -215,29 +283,38 @@ def main(argv: list[str] | None = None) -> int:
             print("没有匹配的任务", file=sys.stderr)
             return 2
 
-    total = len(tasks) * len(args.arms) * args.reps
-    print(f"计划 {total} 次运行（{len(tasks)} 任务 × {len(args.arms)} 臂 × {args.reps} 次）")
+    tasks_sha = tasks_fingerprint(tasks_file)
+    plan = build_plan(list(args.arms), tasks, args.reps, args.seed)
+    print(
+        f"计划 {len(plan)} 次运行（{len(tasks)} 任务 × {len(args.arms)} 臂 × {args.reps} 次）"
+        f" · seed={args.seed} · tasks={tasks_sha[:12]}"
+    )
+
     done = 0
     failures = 0
-    for arm in args.arms:
-        for task in tasks:
-            for rep in range(1, args.reps + 1):
-                done += 1
-                try:
-                    record = run_one(
-                        task, arm, rep, mock=args.mock, results_root=Path(args.out)
-                    )
-                except Exception as exc:  # noqa: BLE001 —— 单条失败不能中断整个矩阵
-                    failures += 1
-                    print(f"[{done}/{total}] {arm} {task['id']} rep{rep} ERROR {exc}")
-                    continue
-                print(
-                    f"[{done}/{total}] {arm:4s} {task['id']:10s} rep{rep} "
-                    f"func={record['functional_ok']!s:5s} conv={record['convention_ok']!s:5s} "
-                    f"steps={record['steps']} tokens={record['prompt_tokens']} "
-                    f"comp={record['compactions']}"
-                )
-    print(f"\n完成 {done - failures}/{total}，失败 {failures}")
+    for arm, task, rep in plan:
+        done += 1
+        try:
+            record = run_one(
+                task,
+                arm,
+                rep,
+                mock=args.mock,
+                results_root=Path(args.out),
+                seed=args.seed,
+                tasks_sha=tasks_sha,
+            )
+        except Exception as exc:  # noqa: BLE001 —— 单条失败不能中断整个矩阵
+            failures += 1
+            print(f"[{done}/{len(plan)}] {arm} {task['id']} rep{rep} ERROR {exc}")
+            continue
+        print(
+            f"[{done}/{len(plan)}] {arm:4s} {task['id']:10s} rep{rep} "
+            f"func={record['functional_ok']!s:5s} conv={record['convention_ok']!s:5s} "
+            f"steps={record['steps']} tokens={record['prompt_tokens']} "
+            f"comp={record['compactions']}"
+        )
+    print(f"\n完成 {done - failures}/{len(plan)}，失败 {failures}")
     return 0 if failures == 0 else 1
 
 

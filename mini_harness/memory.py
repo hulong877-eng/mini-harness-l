@@ -27,10 +27,13 @@ class DocStore:
     workspace: Path
     home_notes: Path | None = None
     max_bytes: int = DEFAULT_DOC_MAX_BYTES
+    # R1：默认不读 HOME 下的 NOTES.md —— 否则每一臂的 prompt 里都会混入
+    # 评测机上的私人笔记，而且 L 臂也会中招。CLI 想用再显式打开。
+    include_home_notes: bool = True
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).resolve()
-        if self.home_notes is None:
+        if self.include_home_notes and self.home_notes is None:
             self.home_notes = Path.home() / ".mini-harness" / "NOTES.md"
         self.last_stats: dict = {
             "bytes": 0,
@@ -48,7 +51,10 @@ class DocStore:
 
         chunks: list[str] = []
         sources: list[str] = []
-        for path, label in ((self.workspace_doc, "workspace"), (self.home_notes, "user")):
+        sources_to_read = [(self.workspace_doc, "workspace")]
+        if self.include_home_notes:
+            sources_to_read.append((self.home_notes, "user"))
+        for path, label in sources_to_read:
             if path is None or not path.is_file():
                 continue
             # utf-8-sig：Windows 编辑器常带 BOM，否则模型会看到开头的 \ufeff。

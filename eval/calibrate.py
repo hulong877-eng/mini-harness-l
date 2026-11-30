@@ -132,6 +132,11 @@ def check_convention_is_read() -> tuple[str, str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="eval.calibrate")
     parser.add_argument("--skip-network", action="store_true")
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="只跑离线三项（[1][3][4]），供 CI 使用；正式实验前仍须跑完整门禁",
+    )
     args = parser.parse_args(argv)
 
     print("标定门禁")
@@ -141,7 +146,9 @@ def main(argv: list[str] | None = None) -> int:
     state, detail = check_compaction_fires()
     results.append(("[1] 压缩触发", state, detail))
 
-    if args.skip_network:
+    if args.offline:
+        pass  # CI 场景不评估 [2]；正式实验前必须带 key 跑完整门禁
+    elif args.skip_network:
         results.append(("[2] 约定被读到", SKIP, "--skip-network 主动跳过"))
     else:
         state, detail = check_convention_is_read()

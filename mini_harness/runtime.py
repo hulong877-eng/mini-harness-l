@@ -63,6 +63,8 @@ class Config:
     summary_max_tokens: int = 4_096
 
     doc_max_bytes: int = 16_000
+    # R1：默认关闭 HOME 笔记，评测与 CLI 都不会把本机私人文件带进 prompt
+    include_home_notes: bool = False
     trace_dir: Path = field(default_factory=lambda: Path(".mini-harness/traces"))
     run_id: str = field(default_factory=lambda: f"run-{uuid.uuid4().hex[:8]}")
 
@@ -193,6 +195,8 @@ class OpenAICompatLLM:
         self.model = model
         self.temperature = temperature
         self.timeout_s = timeout_s
+        # R2：响应体里的真实模型名，用来发现"请求的模型"与"服务的模型"不一致。
+        self.last_model: str | None = None
 
     def complete(
         self,
@@ -234,6 +238,7 @@ class OpenAICompatLLM:
         except json.JSONDecodeError as exc:
             raise LLMError(f"invalid JSON response: {exc}") from exc
 
+        self.last_model = body.get("model") or self.model
         try:
             message = body["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
@@ -279,6 +284,7 @@ class MockLLM:
         self.calls: list[list[Message]] = []
         self.max_tokens_seen: list[int | None] = []
         self.purposes: list[str] = []
+        self.last_model = "mock"
         self._prompt_tokens = prompt_tokens_per_call
         self._completion_tokens = completion_tokens_per_call
 

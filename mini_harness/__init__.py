@@ -106,7 +106,11 @@ def build_agent(
         budgets=budgets,
     )
 
-    doc = DocStore(workspace=workspace, max_bytes=config.doc_max_bytes)
+    doc = DocStore(
+        workspace=workspace,
+        max_bytes=config.doc_max_bytes,
+        include_home_notes=config.include_home_notes,
+    )
     memory = MemoryManager(doc=doc, doc_mode=config.doc_mode)
 
     model = llm or OpenAICompatLLM(
