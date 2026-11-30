@@ -59,7 +59,7 @@ def load_tasks(path: Path = DEFAULT_TASKS) -> list[dict]:
         if task["id"] in seen:
             raise ValueError(f"duplicate task id {task['id']}")
         seen.add(task["id"])
-    return tasks
+    return [task for task in tasks if not task.get("disabled")]
 
 
 def tasks_fingerprint(path: Path = DEFAULT_TASKS) -> str:

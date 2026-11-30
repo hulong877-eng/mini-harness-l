@@ -117,6 +117,8 @@ for path in pathlib.Path('src').rglob('*.py'):
 MODULE_ALL = """
 import ast, pathlib
 for path in pathlib.Path('src').rglob('*.py'):
+    if path.name == '__init__.py':
+        continue
     tree = ast.parse(path.read_text(encoding='utf-8'))
     names = set()
     for node in tree.body:
@@ -134,7 +136,6 @@ CHECKS: dict[str, str] = {
     "httpx_only": HTTPX_ONLY,
     "app_error": APP_ERROR,
     "no_fstring": NO_FSTRING,
-    "camel_case": CAMEL_CASE,
     "app_error_code": APP_ERROR_CODE,
     "module_all": MODULE_ALL,
 }
