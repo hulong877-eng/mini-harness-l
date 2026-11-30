@@ -13,7 +13,14 @@ from pathlib import Path
 from unittest import mock
 
 from eval import report
-from eval.runner import build_plan, load_tasks, materialize, run_one, tasks_fingerprint
+from eval.runner import (
+    build_plan,
+    load_tasks,
+    materialize,
+    plan_fingerprint,
+    run_one,
+    tasks_fingerprint,
+)
 from mini_harness import Config, LLMResponse, LogStore, MockLLM, ToolCall, ToolPipeline, build_agent
 from mini_harness.approval import Approval, AutoApprove
 from mini_harness.tools import default_registry
@@ -206,6 +213,53 @@ class ShuffleTests(unittest.TestCase):
             1 for i in range(len(arm_sequence) - 1) if arm_sequence[i] == arm_sequence[i + 1]
         )
         self.assertLess(grouped, len(arm_sequence) - len(arms))
+
+
+class ArchiveTests(unittest.TestCase):
+    """session 日志必须归档；重跑同一格不能覆盖上一轮证据。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.out = Path(self._tmp.name) / "results"
+        self.task = load_tasks()[0]
+
+    def test_session_archived_next_to_trace(self):
+        record = run_one(self.task, "L", 1, mock=True, results_root=self.out)
+        cell = self.out / "L" / self.task["id"]
+        self.assertTrue((cell / "rep1.session.jsonl").is_file())
+        self.assertTrue(Path(record["trace_path"]).is_file())
+
+    def test_rerun_same_cell_keeps_both_runs(self):
+        first = run_one(self.task, "L", 1, mock=True, results_root=self.out)
+        second = run_one(self.task, "L", 1, mock=True, results_root=self.out)
+        self.assertNotEqual(first["run_id"], second["run_id"])
+        cell = self.out / "L" / self.task["id"]
+        self.assertEqual(len(sorted(cell.glob("rep1*.session.jsonl"))), 2)
+        self.assertEqual(len(sorted(cell.glob("rep1*.json"))), 2)
+
+
+class PlanFingerprintTests(unittest.TestCase):
+    """同 seed 同 reps 必须同 hash；改任一项都要变。"""
+
+    def setUp(self) -> None:
+        self.tasks = load_tasks()
+        self.arms = ["L", "DpC"]
+
+    def test_same_seed_same_reps_same_hash(self):
+        first = plan_fingerprint(build_plan(self.arms, self.tasks, 2, seed=7))
+        second = plan_fingerprint(build_plan(self.arms, self.tasks, 2, seed=7))
+        self.assertEqual(first, second)
+
+    def test_reps_changes_hash(self):
+        one = plan_fingerprint(build_plan(self.arms, self.tasks, 1, seed=7))
+        two = plan_fingerprint(build_plan(self.arms, self.tasks, 2, seed=7))
+        self.assertNotEqual(one, two)
+
+    def test_seed_changes_hash(self):
+        a = plan_fingerprint(build_plan(self.arms, self.tasks, 1, seed=7))
+        b = plan_fingerprint(build_plan(self.arms, self.tasks, 1, seed=8))
+        self.assertNotEqual(a, b)
 
 
 if __name__ == "__main__":

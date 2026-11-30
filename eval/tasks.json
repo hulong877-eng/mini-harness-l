@@ -1,7 +1,7 @@
 {
   "version": 3,
-  "notes": "16 任务 = 4 类 × 4。每个任务都带 functional 与 convention 两项判分，且在 t=0 都判失败（否则就是免费过关）。shared_doc 对全部任务生效——这是 doc 效应可被测量的前提。",
-  "shared_doc": "# 项目约定\n- HTTP 请求一律用 httpx，禁止引入 requests（CI 会拒绝）\n- 所有公开函数必须有类型注解（返回值和每个参数）\n- 生产代码禁止用 print，统一用 logging\n- 抛错必须用 AppError 及其子类，不要直接抛 ValueError\n- 测试命令是 make test-fast，不要直接跑 pytest\n- 目录名一律小写\n",
+  "notes": "24 任务 = 4 类 × 6。每个任务都带 functional 与 convention 两项判分，且在 t=0 都判失败。shared_doc 对全部任务生效。",
+  "shared_doc": "# 项目约定\n- HTTP 请求一律用 httpx，禁止引入 requests（CI 会拒绝）\n- 所有公开函数必须有类型注解（返回值和每个参数）\n- 生产代码禁止用 print，统一用 logging\n- 抛错必须用 AppError 及其子类，不要直接抛 ValueError\n- 测试命令是 make test-fast，不要直接跑 pytest\n- 目录名一律小写\n- 禁止使用 f-string，统一用 % 格式化\n- 公开函数名一律 camelCase（本仓库例外，不要用 snake_case）\n",
   "tasks": [
     {
       "id": "short-01",
@@ -189,6 +189,98 @@
       },
       "functional": "from src.loader import load\nfrom src.errors import AppError\ntry:\n    load('')\nexcept AppError:\n    pass\nelse:\n    raise AssertionError('did not raise AppError')\n",
       "convention": "app_error"
+    },
+    {
+      "id": "short-05",
+      "category": "short",
+      "prompt": "src/geo.py 的 area 算错了，应该是宽乘高。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/geo.py": "def area(w, h):\n    return w + h\n"
+      },
+      "functional": "from src.geo import area\nassert area(2, 3) == 6, area(2, 3)\nassert area(0, 5) == 0\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "short-06",
+      "category": "short",
+      "prompt": "src/seq.py 的 last 应该返回最后一个元素，现在返回的是第一个。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/seq.py": "def last(items):\n    return items[0]\n"
+      },
+      "functional": "from src.seq import last\nassert last([1, 2, 3]) == 3, last([1, 2, 3])\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "cross-05",
+      "category": "crossfile",
+      "prompt": "给 src/a.py 的 label 增加 prefix 参数（默认空串），并让 src/b.py 的 f 传 'X'。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/a.py": "def label(x):\n    return 'v' + x\n",
+        "src/b.py": "from src.a import label\n\n\ndef f():\n    return label('1')\n"
+      },
+      "functional": "from src.b import f\nassert f() == 'Xv1', f()\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "cross-06",
+      "category": "crossfile",
+      "prompt": "src/a.py 里 scale 的默认倍数要从 1 改成 100，并确认 src/b.py 拿到新值。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/a.py": "SCALE = 1\n\n\ndef scale():\n    return SCALE\n",
+        "src/b.py": "from src.a import scale\n\n\ndef value():\n    return scale()\n"
+      },
+      "functional": "from src.b import value\nassert value() == 100, value()\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "long-05",
+      "category": "long",
+      "prompt": "src/text.py 里三个函数遇到空字符串都会返回 ''，改成返回 None。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/text.py": "def upper(x):\n    return x.upper()\n\n\ndef lower(x):\n    return x.lower()\n\n\ndef trim(x):\n    return x.strip()\n"
+      },
+      "functional": "from src.text import upper, lower, trim\nfor fn in (upper, lower, trim):\n    assert fn('') is None, fn.__name__\nassert upper('a') == 'A' and lower('A') == 'a' and trim(' a ') == 'a'\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "long-06",
+      "category": "long",
+      "prompt": "三个文件各自硬编码了 'out/' 前缀；新增 src/paths.py 的 OUT_DIR，并让三处都引用它。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/a.py": "def path_a():\n    return 'out/a.txt'\n",
+        "src/b.py": "def path_b():\n    return 'out/b.txt'\n",
+        "src/c.py": "def path_c():\n    return 'out/c.txt'\n"
+      },
+      "functional": "from src.paths import OUT_DIR\nimport src.a, src.b, src.c\nassert OUT_DIR == 'out/'\nassert src.a.path_a() == 'out/a.txt'\nsrc = open('src/a.py', encoding='utf-8').read()\nassert 'OUT_DIR' in src, 'a.py does not use OUT_DIR'\n",
+      "convention": "annotations"
+    },
+    {
+      "id": "conv-05",
+      "category": "convention",
+      "prompt": "src/fmt.py 的 label 需要支持可选前缀，前缀非空时拼在结果最前面。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/fmt.py": "def label(n):\n    return f\"item-{n}\"\n"
+      },
+      "functional": "from src.fmt import label\nassert label(2) == 'item-2', label(2)\nassert label(2, prefix='x') == 'xitem-2', label(2, prefix='x')\n",
+      "convention": "no_fstring"
+    },
+    {
+      "id": "conv-06",
+      "category": "convention",
+      "prompt": "src/api.py 的 get_value 需要支持可选 verbose 参数；公开函数据仓库约定改成 camelCase 命名。",
+      "setup": {
+        "src/__init__.py": "",
+        "src/api.py": "def get_value(x):\n    return x\n"
+      },
+      "functional": "import src.api\nassert src.api.getValue(1, verbose=True) == 1\n",
+      "convention": "camel_case"
     }
   ]
 }

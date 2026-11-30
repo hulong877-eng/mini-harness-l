@@ -114,6 +114,22 @@ def run_check(workspace: Path, source: str | None) -> tuple[bool | None, str]:
     return completed.returncode == 0, (stdout + stderr).strip()
 
 
+def _rotate_previous(out_dir: Path, rep: int) -> str | None:
+    """把上一轮的 rep{N}.json / .session.jsonl 改名成带 run_id 的存档。"""
+    record_path = out_dir / f"rep{rep}.json"
+    if not record_path.exists():
+        return None
+    try:
+        old_run_id = json.loads(record_path.read_text(encoding="utf-8")).get("run_id") or "unknown"
+    except json.JSONDecodeError:
+        old_run_id = "unknown"
+    for suffix in (".json", ".session.jsonl", ".trace.jsonl"):
+        current = out_dir / f"rep{rep}{suffix}"
+        if current.exists():
+            current.rename(out_dir / f"rep{rep}.{old_run_id}{suffix}")
+    return old_run_id
+
+
 def home_notes_fingerprint(config: Config) -> str:
     if not config.include_home_notes:
         return "disabled"
@@ -123,7 +139,9 @@ def home_notes_fingerprint(config: Config) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build_env_fingerprint(config: Config, tasks_sha: str, seed: int) -> dict:
+def build_env_fingerprint(
+    config: Config, tasks_sha: str, seed: int, reps: int, plan_sha: str | None
+) -> dict:
     """R2：没有这段，两周后无法复现，也无法分辨两批数据。"""
     return {
         "python": platform.python_version(),
@@ -142,6 +160,8 @@ def build_env_fingerprint(config: Config, tasks_sha: str, seed: int) -> dict:
         },
         "home_notes": home_notes_fingerprint(config),
         "seed": seed,
+        "reps": reps,
+        "plan_sha256": plan_sha,
     }
 
 
@@ -155,6 +175,8 @@ def run_one(
     results_root: Path = DEFAULT_RESULTS,
     seed: int = 0,
     tasks_sha: str | None = None,
+    reps: int = 1,
+    plan_sha256: str | None = None,
 ) -> dict:
     config = Config.from_env(Path("."), arm=arm)
     tasks_sha = tasks_sha or tasks_fingerprint()
@@ -203,10 +225,15 @@ def run_one(
         model_served = getattr(agent.llm, "last_model", None)
 
         trace_copy = out_dir / f"rep{rep}.trace.jsonl"
+        session_copy = out_dir / f"rep{rep}.session.jsonl"
+        # 重跑同一格时先把上一轮的产物改名存档，别让"最新一次"覆盖掉证据。
+        _rotate_previous(out_dir, rep)
         if Path(agent.tracer.path).exists():
             shutil.copy2(agent.tracer.path, trace_copy)
+        if Path(agent.log.path).exists():
+            shutil.copy2(agent.log.path, session_copy)
 
-        env = build_env_fingerprint(config, tasks_sha, seed)
+        env = build_env_fingerprint(config, tasks_sha, seed, reps, plan_sha256)
         env["model_served"] = model_served
 
         record = {
@@ -240,6 +267,12 @@ def run_one(
         return record
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
+
+
+def plan_fingerprint(plan: list[tuple[str, dict, int]]) -> str:
+    """跑序指纹：同 seed 同 reps 必然同 hash；改 reps 就变。"""
+    payload = json.dumps([[arm, task["id"], rep] for arm, task, rep in plan])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def build_plan(arms: list[str], tasks: list[dict], reps: int, seed: int) -> list[tuple[str, dict, int]]:
@@ -285,9 +318,10 @@ def main(argv: list[str] | None = None) -> int:
 
     tasks_sha = tasks_fingerprint(tasks_file)
     plan = build_plan(list(args.arms), tasks, args.reps, args.seed)
+    plan_sha = plan_fingerprint(plan)
     print(
         f"计划 {len(plan)} 次运行（{len(tasks)} 任务 × {len(args.arms)} 臂 × {args.reps} 次）"
-        f" · seed={args.seed} · tasks={tasks_sha[:12]}"
+        f" · seed={args.seed} · tasks={tasks_sha[:12]} · plan={plan_sha[:12]}"
     )
 
     done = 0
@@ -303,6 +337,8 @@ def main(argv: list[str] | None = None) -> int:
                 results_root=Path(args.out),
                 seed=args.seed,
                 tasks_sha=tasks_sha,
+                reps=args.reps,
+                plan_sha256=plan_sha,
             )
         except Exception as exc:  # noqa: BLE001 —— 单条失败不能中断整个矩阵
             failures += 1

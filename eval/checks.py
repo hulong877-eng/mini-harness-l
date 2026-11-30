@@ -46,11 +46,33 @@ for path in pathlib.Path('src').rglob('*.py'):
     assert 'raise ValueError' not in text, str(path) + ' raises bare ValueError'
 """
 
+
+# 禁止 f-string（反直觉：多数人默认用 f-string）
+NO_FSTRING = """
+import pathlib
+for path in pathlib.Path('src').rglob('*.py'):
+    text = path.read_text(encoding='utf-8')
+    assert 'f"' not in text and "f'" not in text, str(path) + ' uses f-string; use % formatting'
+"""
+
+# 公开函数必须 camelCase（反直觉：PEP8 要求 snake_case）
+CAMEL_CASE = """
+import ast, pathlib, re
+pattern = re.compile(r'[a-z]+([A-Z][a-z0-9]*)+')
+for path in pathlib.Path('src').rglob('*.py'):
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and not node.name.startswith('_'):
+            assert pattern.fullmatch(node.name), str(path) + ':' + node.name + ' is not camelCase'
+"""
+
 CHECKS: dict[str, str] = {
     "annotations": ANNOTATIONS,
     "no_print": NO_PRINT,
     "httpx_only": HTTPX_ONLY,
     "app_error": APP_ERROR,
+    "no_fstring": NO_FSTRING,
+    "camel_case": CAMEL_CASE,
 }
 
 
