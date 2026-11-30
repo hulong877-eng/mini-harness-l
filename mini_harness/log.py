@@ -199,11 +199,15 @@ class LogStore:
                 shadowed.update(int(s) for s in event.payload["shadowed_seqs"])
 
         anchors: dict[int, Event] = {}
+        anchored_checkpoints: set[int] = set()
         for event in self.events:
             if event.type == "user_message" and event.payload.get("source") == "checkpoint":
                 seqs = [int(s) for s in event.payload.get("shadowed_seqs") or []]
                 if seqs:
                     anchors[min(seqs)] = event
+                    # P0：在锚点渲染过的 checkpoint 不能再按自己的 seq 渲染一次，
+                    # 否则同一个 checkpoint 在 surface 里出现两次（锚点 + 末尾）。
+                    anchored_checkpoints.add(event.seq)
 
         blocks: list[Block] = []
         for event in self.events:
@@ -220,6 +224,11 @@ class LogStore:
                 blocks.append(Block([event.seq], _tool_message(replaced[event.seq])))
                 continue
             if event.type == "user_message":
+                if (
+                    event.payload.get("source") == "checkpoint"
+                    and event.seq in anchored_checkpoints
+                ):
+                    continue  # 已在锚点位置渲染
                 blocks.append(
                     Block([event.seq], {"role": "user", "content": event.payload["text"]})
                 )
