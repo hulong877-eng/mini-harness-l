@@ -173,6 +173,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 3
+    if args.offline:
+        print("离线三项 PASS。正式实验前仍须带 MINI_API_KEY 跑完整门禁（[2] 未验证）。")
+        return 0
     print("全部 PASS，可以跑正式实验。")
     return 0
 
