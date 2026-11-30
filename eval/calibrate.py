@@ -28,7 +28,7 @@ class _ScriptedLLM:
     def __init__(self, main: list[LLMResponse]) -> None:
         self.main = list(main)
 
-    def complete(self, messages, tools=None, max_tokens=None, purpose="main"):
+    def complete(self, messages, tools=None, max_tokens=None, purpose="main", on_text=None):
         if purpose == "compaction":
             return LLMResponse(
                 text="检查点：已读文件，任务进行中",
