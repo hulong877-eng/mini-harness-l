@@ -1,45 +1,42 @@
 # mini-harness
 
-本地运行的 Agent 运行时内核。**不是**又一个成品 agent，而是模型与工具之间的那一层：
-主循环、工具管线、权限审批、双载体记忆、上下文压缩、可观测、评测。
-
-零第三方依赖，只用 Python 标准库。测试用 `unittest`，不需要 `pip install` 任何东西。
+本地运行的 Agent 运行时内核：主循环、工具管线、权限审批、双载体记忆、上下文压缩、
+可观测、评测。零第三方依赖，只用 Python 标准库。
 
 ---
 
 ## 快速开始
 
 ```sh
-# 1. 离线自检（带断言，失败返回 1）
-python -m mini_harness --workspace examples/demo-workspace smoke
+# 离线自检（一次性工作区，带 6 项断言，失败返回 1）
+python -m mini_harness smoke
 
-# 2. 测试（83 个用例）
+# 测试（94 个用例，含 8 条评测契约测试）
 python -m unittest discover -s tests -t .
 
-# 3. 标定门禁（三项必须 PASS 才允许跑正式实验）
+# 标定门禁（4 项；非 PASS 一律 exit 3，SKIP 不等于 PASS）
 python -m eval.calibrate
 
-# 4. 接真实模型
-export MINI_API_KEY=sk-xxx
-export MINI_API_BASE=https://api.deepseek.com/v1
-export MINI_MODEL=deepseek-chat
-python -m mini_harness --workspace . run "把 README 的第一行改成标题"
+# 接真实模型
+export MINI_API_KEY=sk-xxx          # 或 MINI_API_BASE / MINI_MODEL
+python -m mini_harness run "把 README 的第一行改成标题"
+python -m mini_harness chat         # # 写约定 / /compact 手动压缩
 
-# 5. 评测（先 --mock 验管道，再全量）
+# 评测（先 --mock 验管道，再全量）
 python -m eval.runner --mock --arms L --tasks short-01
-python -m eval.runner --reps 2
+python -m eval.runner --reps 1
 python -m eval.report
 ```
 
 ---
 
-## 六个实验臂（评审 §3.2 的修正）
+## 六个实验臂
 
-约定内容放哪儿 × 压缩开不开，这才是能检验 H1（"常驻 vs 易失"）的设计：
+约定内容放哪儿 × 压缩开不开：
 
 | 臂 | 约定在哪 | 压缩 | 作用 |
 |---|---|---|---|
-| `L` | 无 | ❌ | 空账本基线 |
+| `L` | 无（连文件都不放） | ❌ | 空账本基线 |
 | `LC` | 无 | ✅ | 压缩单独效应 |
 | `Dv` | 首条 user 消息（**会被压缩摘掉**） | ❌ | 信息量控制组 |
 | `Dp` | system（**免疫压缩**） | ❌ | 信息量对照 |
@@ -56,90 +53,76 @@ python -m eval.report
 
 ---
 
-## 目录结构
+## 目录
 
 ```
-mini_harness/
-  events.py       11 类事件 + 载荷校验（tool_call 内嵌在 assistant_message）
-  log.py          只追加日志 + derive_messages + 崩溃修复 + 投影缓存
-  loop.py         turn/step 主循环 + 6 臂组装 + 计量汇总
-  tools.py        注册表 + 三段管线 + read/write/edit/grep/bash
-  approval.py     fail-closed 四元组 + ask/never + 参数级白名单
-  memory.py       DocStore（none / volatile / persistent 三种注入点）
-  compaction.py   剪枝→摘要 + 事务 + 收缩校验 + token 级剪枝
-  guard.py        重复检测（连续链 + 滑动窗口，覆盖 A→B→A→B）
-  runtime.py      配置 / LLM（含重试分类、max_tokens）/ Tracer
-  cli.py          chat / run / note / smoke
+mini_harness/        11 类事件 / 日志与投影 / 主循环 / 工具 / 审批 / 记忆 / 压缩 / 守卫 / 运行时 / CLI
 eval/
-  tasks.json      8 个任务（short / crossfile / long / convention）
-  runner.py       矩阵执行 + 双布尔判分 + 防篡改校验
-  report.py       聚合报告（配对比较，不做显著性声明）
-  calibrate.py    三项标定门禁
-tests/            83 个用例，含 24 条针对评审意见的回归测试
+  tasks.json         16 任务 = 4 类 × 4，每个任务都带 functional 与 convention 两项判分
+  checks.py          命名判分片段（annotations / no_print / httpx_only / app_error）
+  runner.py          矩阵执行 + 双布尔判分 + 防劫持 + trace 归档
+  report.py          聚合（分母=运行次数，mock 默认过滤）
+  calibrate.py       4 项门禁
+tests/               94 个用例（含 test_eval_contract.py 的 8 条契约测试）
 ```
 
-状态文件落在 `<workspace>/.mini-harness/`（`session.jsonl` + `traces/<run_id>.jsonl`）。
+判分源码在**工作区之外**，且用 `python -I -P` 执行——工作区里放一个 `ast.py`
+也劫持不了判分（有测试守着）。`AGENTS.md` 跑后被改则判失败。
 
 ---
 
-## 评审意见的修复状态
+## 复核报告 v2 的修复状态
 
-| 编号 | 问题 | 状态 | 证据 |
-|---|---|---|---|
-| 死穴 2 | 崩溃后会话永久损坏 | ✅ 修 | `test_reopen_repairs_missing_result` |
-| 死穴 3 | Windows 上 edit 改写整个文件换行 | ✅ 修 | `test_edit_preserves_lf` / `_crlf` |
-| B1 | `compactions` 恒为 0 | ✅ 修 | `test_compactions_are_counted` |
-| B2 | 摘要调用的 token 未记账 | ✅ 修 | `test_compaction_usage_is_recorded` |
-| B3 | prune 不幂等，日志膨胀 | ✅ 修 | `test_prune_is_idempotent` |
-| B4 | prune 把 token 当字符 | ✅ 修 | `test_prune_respects_token_budget_for_cjk` |
-| B5 | grep 没匹配算错误 | ✅ 修 | `test_grep_no_match_is_not_an_error` |
-| B6 | 400/401 也重试 | ✅ 修 | `test_deterministic_failure_is_not_retried` |
-| B7 | 负预算校验写反 | ✅ 修 | `test_negative_budget_always_raises` |
-| B8 | turn_id / request_id 跨进程重复 | ✅ 修 | `test_turn_ids_unique_across_processes` |
-| B9 | 请求里没有 max_tokens | ✅ 修 | `test_max_tokens_is_sent` |
-| B10 | guard 接线不符设计 | ✅ 修 | `test_wiring_matches_design` |
-| B11 | 交替循环检测不到 | ✅ 修 | `test_alternating_loop_is_detected` |
-| B12 | smoke 不是自检 | ✅ 修 | smoke 6 项断言 |
-| B13(a) | 裸 assert 守不变量 | ✅ 修 | `execute_batch` 改 raise |
-| B13(b) | bash 中文输出乱码 | ✅ 修 | 字节捕获 + 多编码解码 |
-| B13(d) | 审批死代码 | ✅ 修 | 删除 `_session_allow` |
-| B13(e) | 白名单只按工具名 | ✅ 修 | 白名单键改为（工具, 命令/路径） |
-| B13(g) | compaction_start 的 turn_id 恒 None | ✅ 修 | 透传 turn_id |
-| B13(i) | checkpoint 没有说明 | ✅ 修 | 加 CHECKPOINT_PREAMBLE |
-| B13(k) | 每 step derive 3-5 次 | ✅ 修 | 按 last_seq 缓存 |
-| B13(l) | 注释说 12 类实际 11 类 | ✅ 修 | 已改 11 |
-| B13(m) | 非 doc 臂记录了没付出的成本 | ✅ 修 | 拆 injected / available |
-| §3.2 | 实验测不出 H1 | ✅ 修 | 6 臂 + 差分检验量 |
-| §3.3 | 摘要器能否看到 doc 混杂 | ✅ 修 | 路 A：所有臂都给同一份 |
-| §3.4 | 判分焊成一个布尔 | ✅ 修 | functional / convention 分开 |
-| §3.5 | 标定只写在文档里 | ✅ 修 | `eval/calibrate.py` 三项门禁 |
+| 编号 | 问题 | 状态 |
+|---|---|---|
+| P0-1 | doc 效应只有 n=2 | ✅ `shared_doc` 对 16 个任务全生效 |
+| P0-2 | `convention_ok` 75% 自动 True | ✅ 缺失返回 `None`，聚合按非 None 计分母 |
+| P0-3 | conv-02 的 functional 免费过关 | ✅ 16 个任务 t=0 两项均判失败（门禁 [3]） |
+| P0-4 | 评分器被工作区 `ast.py` 劫持 | ✅ `-I -P` + `sys.path.append`（门禁 [4]） |
+| P0-5 | 没 key 时门禁放行 | ✅ 三态，SKIP 计入阻塞，exit 3 |
+| P0-6 | 每次 run 泄漏临时目录 | ✅ trace 复制进 results，`rmtree` 清理 |
+| P0-7 | 报告分母/过滤错 | ✅ 分母=运行次数；mock 默认过滤 |
+| P1-1 | `doc_tokens_injected` 压缩后仍算全量 | ✅ 改为按内容判断是否还在 surface |
+| P1-2 | 双写者产生重复 seq | ⚠️ 打开时 fail fast；**未加文件锁**，单写者假设写在日志里 |
+| P1-3 | 崩溃修复静默 | ✅ `repaired_calls` 进 trace 与记录 |
+| P1-4 | `append_note` 丢换行 | ✅ 同 edit 的 EOL 保留逻辑 |
+| P1-5 | `repr` 泄漏 api_key | ✅ `repr=False` |
+| P1-6 | `output_reserve` 一字段两用 | ✅ 新增 `max_output_tokens` |
+| P1-7 | 重试耗尽丢 status | ✅ 原样 `raise last_error` |
+| P1-8 | BOM / 未使用导入 / 长行 | ✅ 全部 LF+无 BOM；`.editorconfig` |
+| P1-9 | `examples/` 随执行漂移 | ✅ smoke 改用一次性临时工作区 |
+| P1-10 | 靠中文提示词识别压缩调用 | ✅ `purpose="main" / "compaction"` 显式传参 |
+| P1-11 | 无 git / CI / LICENSE | ⚠️ git + LICENSE + pyproject + .gitignore 已就位；**CI workflow 未加** |
 
-**仍未做（P2 / P3）**
+---
+
+## 仍未做
 
 | 项 | 说明 |
 |---|---|
-| 文档一致性 | 三份 md 仍描述 4 臂 / 144 次，代码是 6 臂。**合并成一份**列入 P2 |
-| `bash` 路径逃逸 | `cd ..` 可绕过 `safe_path`；README 明说 bash 不受路径约束，评测应给命令白名单 |
-| 工具并发 | `execute_batch` 仍串行（设计 M3.3 要求 read/grep 并发） |
-| 正式实验 | 需要 API key 才能跑 192 次；目前只验过 `--mock` 管道与标定门禁 |
-| git / CI / LICENSE | 未初始化 |
+| **正式实验** | 需要 `MINI_API_KEY`。目前只有离线管道与门禁，**没有任何真实数据** |
+| 文档一致性 | 三份 md（概要/详细/笔记）仍描述 4 臂、144 次、8 任务，与代码不符 |
+| 任务规模 | 16 个任务；convention 类 4 个 → doc 效应 n=4。要进简历建议再扩到 24 |
+| 单写者锁 | 只做了重复 seq 检出，没有 `.lock` 排它锁 |
+| 工具并发 | `execute_batch` 串行 |
+| `bash` 路径逃逸 | `cd ..` 可绕过 `safe_path`；评测侧尚未加命令白名单 |
 
 ---
 
-## 三条不变量（`tests/` 里都有断言守着）
+## 三条不变量
 
 1. **Model-visible ⟺ logged**：模型看到的历史只能从日志派生。
-2. **每个 `tool_call` 必有一条 `tool_result`**：写入期由 `execute_batch` 保证对齐；
+2. **每个 `tool_call` 必有一条 `tool_result`**：写入期 `execute_batch` 保证对齐；
    读取期 `derive_messages` 抛 `UnpairedToolCallError`；崩溃留下的缺口由
-   `repair_dangling_calls()` 在打开日志时补齐（幂等）。
-3. **只有 `allowed-once` 放行**：`unavailable`（没应答者、应答者抛异常、返回值非法）视同拒绝。
+   `repair_dangling_calls()` 打开时补齐（幂等、只追加）。
+3. **只有 `allowed-once` 放行**：`unavailable`（没应答者/抛异常/返回值非法）视同拒绝。
 
 ---
 
 ## 已知偏离设计
 
-1. **审批是同步的**：设计写 `async`，同步实现避免把 asyncio 摊到整个运行时。
-2. **剪枝用表面替换**：`tool_result.replaces_seq` 指向被替换的 seq，derive 时在原位置渲染新内容。
-3. **`bash` 用平台 shell**：Windows 是 `cmd.exe`，跨平台用例请写 `python -c "..."`。
-4. **约定文件上限 16KB**：参照 DSH 的 64KB 指令预算取 1/4，避免每轮固定成本压死短任务。
-5. **`compaction_start.turn_id` 只在压缩发生在 turn 内时有值**：离线手动压缩传 `None`。
+1. 审批同步实现（设计写 async）。
+2. 剪枝用表面替换：`tool_result.replaces_seq` 指向被替换的 seq。
+3. `bash` 用平台 shell（Windows 是 `cmd.exe`）。
+4. 约定文件上限 16KB（参照 DSH 的 64KB 取 1/4，控制每轮固定成本）。
+5. `doc_mode=none` 的臂会删除 `AGENTS.md`——"文档是否存在"就是自变量。
