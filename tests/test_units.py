@@ -20,13 +20,14 @@ from mini_harness import (
     ToolPipeline,
     default_registry,
 )
+from mini_harness.shell import detect_shell
 from mini_harness.approval import Approval
 
 
 def make_pipeline(workspace: Path, answerer=None, policy: str = "ask") -> ToolPipeline:
     log = LogStore(workspace / ".mini-harness" / "s.jsonl")
     approval = Approval(log=log, answerers=[answerer or AutoApprove()], policy=policy)
-    return ToolPipeline(default_registry(), approval, workspace)
+    return ToolPipeline(default_registry(detect_shell()), approval, workspace)
 
 
 class ToolTests(unittest.TestCase):

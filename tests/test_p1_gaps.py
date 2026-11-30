@@ -33,7 +33,7 @@ class _ScriptedLLM:
         self.summaries = list(summaries or [LLMResponse(text="检查点：进行中")])
         self.requests: list[list[dict]] = []
 
-    def complete(self, messages, tools=None, max_tokens=None, purpose="main"):
+    def complete(self, messages, tools=None, max_tokens=None, purpose="main", on_text=None):
         self.requests.append(list(messages))
         if purpose == "compaction":
             response = self.summaries.pop(0) if self.summaries else LLMResponse(text="检查点")

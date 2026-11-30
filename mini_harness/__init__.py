@@ -8,7 +8,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from .approval import Answerer, Approval, AutoApprove, CLIAnswerer, DenyAll
+from .approval import (
+    Answerer,
+    Approval,
+    AutoApprove,
+    CLIAnswerer,
+    DenyAll,
+    SettingsAnswerer,
+)
+from .settings import Settings
 from .compaction import Compactor
 from .events import Event, EventSchemaError
 from .guard import RepeatGuard
@@ -27,6 +35,7 @@ from .runtime import (
     Tracer,
     ToolCall,
 )
+from .shell import detect_shell
 from .tools import (
     ToolError,
     ToolPipeline,
@@ -83,27 +92,37 @@ def build_agent(
     approval_policy: str = "ask",
     state_dir: Path | None = None,
     budgets: dict[str, int] | None = None,
+    session_id: str | None = None,
+    on_text=None,
 ) -> AgentLoop:
     """按依赖顺序组装一条可运行的 agent。
 
     `state_dir` 默认放在 `<workspace>/.mini-harness`，grep 会自动跳过它。
     """
     workspace = Path(config.workspace)
-    state = Path(state_dir) if state_dir else workspace / ".mini-harness"
+    base = Path(state_dir) if state_dir else workspace / ".mini-harness"
+    state = base / "sessions" / session_id if session_id else base
     state.mkdir(parents=True, exist_ok=True)
 
     log = LogStore(state / "session.jsonl")
-    registry: ToolRegistry = default_registry()
+    shell = detect_shell()
+    registry: ToolRegistry = default_registry(shell)
 
+    settings = Settings.load(config.settings_path)
     if answerer is None:
         answerer = AutoApprove()
-    approval = Approval(log=log, answerers=[answerer], policy=approval_policy)
+    approval = Approval(
+        log=log,
+        answerers=[SettingsAnswerer(settings), answerer],
+        policy=approval_policy,
+    )
 
     pipeline = ToolPipeline(
         registry=registry,
         approval=approval,
         workspace=workspace,
         budgets=budgets,
+        shell=shell,
     )
 
     doc = DocStore(
@@ -134,4 +153,5 @@ def build_agent(
         compactor=compactor,
         tracer=tracer,
         guard=guard,
+        on_text=on_text,
     )

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .approval import Approval
 from .compaction import Compactor
@@ -39,15 +39,30 @@ BASE_SYSTEM_PROMPT = (
 class TurnResult:
     turn_id: str
     steps: int
-    reason: str  # completed | max_steps | error
+    reason: str  # completed | max_steps | error | aborted
     final_text: str | None = None
     compactions: int = 0
     prunes: int = 0
+    # 卡 4：一屏内看到本轮成本
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_tokens: int = 0
+    compaction_tokens: int = 0
+    wall_ms: int = 0
 
 
 def _usage_tokens(usage: dict[str, Any] | None) -> tuple[int, int]:
     usage = usage or {}
     return int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+
+
+def _cached_tokens(usage: dict[str, Any] | None) -> int:
+    usage = usage or {}
+    direct = usage.get("prompt_cache_hit_tokens")
+    if direct is not None:
+        return int(direct)
+    details = usage.get("prompt_tokens_details") or {}
+    return int(details.get("cached_tokens") or 0)
 
 
 class AgentLoop:
@@ -64,6 +79,7 @@ class AgentLoop:
         tracer: Tracer,
         guard: RepeatGuard | None = None,
         agent_key: str = "agent",
+        on_text: "Callable[[str], None] | None" = None,
     ) -> None:
         self.config = config
         self.log = log
@@ -76,6 +92,7 @@ class AgentLoop:
         self.tracer = tracer
         self.guard = guard or RepeatGuard()
         self.agent_key = agent_key
+        self.on_text = on_text
         self._turn_counter = 0
         self._doc_logged = any(
             event.type == "user_message" and event.payload.get("source") == "doc"
@@ -104,9 +121,11 @@ class AgentLoop:
         # 用户插话改变上下文：跨用户消息的重复不算循环。
         self.guard.reset(self.agent_key)
 
+        started = time.perf_counter()
         compactions: list[dict[str, Any]] = []
         main_prompt_tokens = 0
         main_completion_tokens = 0
+        main_cached_tokens = 0
         steps = 0
 
         while steps < self.config.max_steps:
@@ -125,10 +144,28 @@ class AgentLoop:
             messages = [{"role": "system", "content": system}, *self.log.derive_messages()]
             tools = self.registry.schemas()
             recorded_prompt = self.log.estimate_tokens()
+            request_started = time.perf_counter()
+            first_chunk: list[float] = []
+
+            def _on_text(piece: str) -> None:
+                if not first_chunk:
+                    first_chunk.append(time.perf_counter())
+                if self.on_text is not None:
+                    self.on_text(piece)
+
+            stream_callback = _on_text if self.config.stream else None
 
             try:
                 response = self._complete_with_retry(
-                    messages, tools, max_tokens=self.config.max_output_tokens
+                    messages,
+                    tools,
+                    max_tokens=self.config.max_output_tokens,
+                    on_text=stream_callback,
+                )
+            except KeyboardInterrupt:
+                return self._abort(
+                    turn_id, steps, compactions,
+                    main_prompt_tokens, main_completion_tokens, main_cached_tokens, started,
                 )
             except LLMError as exc:
                 self.log.append(
@@ -138,13 +175,18 @@ class AgentLoop:
                 return self._close(
                     turn_id, steps, "error", None, compactions,
                     main_prompt_tokens, main_completion_tokens,
+                    main_cached_tokens, started,
                 )
 
             prompt_tokens, completion_tokens = _usage_tokens(response.usage)
             main_prompt_tokens += prompt_tokens
             main_completion_tokens += completion_tokens
+            main_cached_tokens += _cached_tokens(response.usage)
+            ttft_ms = (
+                int((first_chunk[0] - request_started) * 1000) if first_chunk else None
+            )
             self._trace_step(
-                turn_id, steps, recorded_prompt, response, compaction, doc_text
+                turn_id, steps, recorded_prompt, response, compaction, doc_text, ttft_ms
             )
 
             if not response.tool_calls:
@@ -154,6 +196,7 @@ class AgentLoop:
                 return self._close(
                     turn_id, steps, "completed", response.text, compactions,
                     main_prompt_tokens, main_completion_tokens,
+                    main_cached_tokens, started,
                 )
 
             self.log.append(
@@ -171,7 +214,13 @@ class AgentLoop:
                 },
             )
 
-            results = self.pipeline.execute_batch(response.tool_calls, self.agent_key)
+            try:
+                results = self.pipeline.execute_batch(response.tool_calls, self.agent_key)
+            except KeyboardInterrupt:
+                return self._abort(
+                    turn_id, steps, compactions,
+                    main_prompt_tokens, main_completion_tokens, main_cached_tokens, started,
+                )
             for result in results:
                 self.log.append("tool_result", result.as_payload())
 
@@ -193,17 +242,24 @@ class AgentLoop:
         return self._close(
             turn_id, steps, "max_steps", notice, compactions,
             main_prompt_tokens, main_completion_tokens,
+            main_cached_tokens, started,
         )
 
     # ---------- 内部 ----------
 
     def _complete_with_retry(
-        self, messages: list[dict], tools: list[dict], max_tokens: int | None = None
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        max_tokens: int | None = None,
+        on_text=None,
     ):
         last_error: Exception | None = None
         for attempt in range(self.config.max_retries + 1):
             try:
-                return self.llm.complete(messages, tools, max_tokens=max_tokens, purpose="main")
+                return self.llm.complete(
+                    messages, tools, max_tokens=max_tokens, purpose="main", on_text=on_text
+                )
             except LLMError as exc:
                 last_error = exc
                 # B6：确定性失败不重试。
@@ -224,6 +280,7 @@ class AgentLoop:
         response: Any,
         compaction: dict[str, Any] | None,
         doc_text: str,
+        ttft_ms: int | None = None,
     ) -> None:
         usage = getattr(response, "usage", {}) or {}
         doc_tokens_available = self.memory.doc.stats().get("tokens", 0)
@@ -249,6 +306,7 @@ class AgentLoop:
                 "prompt_tokens_api": usage.get("prompt_tokens"),
                 "completion_tokens_api": usage.get("completion_tokens"),
                 "prompt_tokens_estimated": recorded_prompt,
+                "ttft_ms": ttft_ms,
                 # B13(m)：区分"真正注入的成本"和"如果有 doc 会是多少"
                 "doc_tokens_injected": injected,
                 "doc_tokens_available": doc_tokens_available,
@@ -269,6 +327,27 @@ class AgentLoop:
             return self.memory.doc.stats().get("tokens", 0) if visible else 0
         return 0
 
+    def _abort(
+        self,
+        turn_id: str,
+        steps: int,
+        compactions: list[dict[str, Any]],
+        main_prompt_tokens: int,
+        main_completion_tokens: int,
+        main_cached_tokens: int,
+        started: float,
+    ) -> TurnResult:
+        """Ctrl+C：补齐未完成的工具结果，写 turn_end(aborted)，重启后不需要再 repair。"""
+        repaired = self.log.repair_dangling_calls()
+        self.log.append(
+            "notice",
+            {"text": f"用户中断（Ctrl+C），补齐 {repaired} 条缺失的工具结果", "kind": "aborted"},
+        )
+        return self._close(
+            turn_id, steps, "aborted", None, compactions,
+            main_prompt_tokens, main_completion_tokens, main_cached_tokens, started,
+        )
+
     def _close(
         self,
         turn_id: str,
@@ -278,6 +357,8 @@ class AgentLoop:
         compactions: list[dict[str, Any]],
         main_prompt_tokens: int,
         main_completion_tokens: int,
+        main_cached_tokens: int = 0,
+        started: float = 0.0,
     ) -> TurnResult:
         compaction_prompt_tokens = 0
         compaction_completion_tokens = 0
@@ -323,4 +404,9 @@ class AgentLoop:
             final_text=text,
             compactions=summarized,
             prunes=pruned,
+            prompt_tokens=main_prompt_tokens,
+            completion_tokens=main_completion_tokens,
+            cached_tokens=main_cached_tokens,
+            compaction_tokens=compaction_prompt_tokens + compaction_completion_tokens,
+            wall_ms=int((time.perf_counter() - started) * 1000) if started else 0,
         )

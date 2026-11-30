@@ -41,7 +41,7 @@ class ScriptedLLM:
         self.max_tokens_seen: list[int | None] = []
         self.calls = 0
 
-    def complete(self, messages, tools=None, max_tokens=None, purpose="main"):
+    def complete(self, messages, tools=None, max_tokens=None, purpose="main", on_text=None):
         self.calls += 1
         self.max_tokens_seen.append(max_tokens)
         if purpose == "compaction":
@@ -272,7 +272,7 @@ class RetryTests(unittest.TestCase):
             def __init__(self):
                 self.calls = 0
 
-            def complete(self, messages, tools=None, max_tokens=None, purpose="main"):
+            def complete(self, messages, tools=None, max_tokens=None, purpose="main", on_text=None):
                 del purpose
                 self.calls += 1
                 raise LLMFinalError("HTTP 400: bad request", status=400)
@@ -289,7 +289,7 @@ class RetryTests(unittest.TestCase):
             def __init__(self):
                 self.calls = 0
 
-            def complete(self, messages, tools=None, max_tokens=None, purpose="main"):
+            def complete(self, messages, tools=None, max_tokens=None, purpose="main", on_text=None):
                 del purpose
                 self.calls += 1
                 if self.calls < 3:

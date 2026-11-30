@@ -22,6 +22,7 @@ from eval.runner import (
     tasks_fingerprint,
 )
 from mini_harness import Config, LLMResponse, LogStore, MockLLM, ToolCall, ToolPipeline, build_agent
+from mini_harness.shell import detect_shell
 from mini_harness.approval import Approval, AutoApprove
 from mini_harness.tools import default_registry
 
@@ -76,7 +77,7 @@ class R3AuditLogTests(unittest.TestCase):
     def test_write_into_state_dir_is_refused(self):
         log = LogStore(self.dir / "state" / "session.jsonl")
         approval = Approval(log=log, answerers=[AutoApprove()])
-        pipeline = ToolPipeline(default_registry(), approval, self.dir)
+        pipeline = ToolPipeline(default_registry(detect_shell()), approval, self.dir)
         result = pipeline.execute_batch(
             [ToolCall("c1", "write", {"path": ".mini-harness/session.jsonl", "content": "forged"})]
         )[0]
@@ -87,7 +88,7 @@ class R3AuditLogTests(unittest.TestCase):
     def test_edit_into_state_dir_is_refused(self):
         log = LogStore(self.dir / "state" / "session.jsonl")
         approval = Approval(log=log, answerers=[AutoApprove()])
-        pipeline = ToolPipeline(default_registry(), approval, self.dir)
+        pipeline = ToolPipeline(default_registry(detect_shell()), approval, self.dir)
         (self.dir / ".mini-harness").mkdir(exist_ok=True)
         target = self.dir / ".mini-harness" / "session.jsonl"
         target.write_text("original\n", encoding="utf-8")

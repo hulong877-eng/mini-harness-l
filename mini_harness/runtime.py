@@ -18,6 +18,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 from typing import Any, Protocol
 
 from .log import Message
@@ -65,6 +66,10 @@ class Config:
     doc_max_bytes: int = 16_000
     # R1：默认关闭 HOME 笔记，评测与 CLI 都不会把本机私人文件带进 prompt
     include_home_notes: bool = False
+    # 卡 3：None 表示用 ~/.mini-harness/settings.json
+    settings_path: Path | None = None
+    # 卡 2：交互模式下开流式；评测保持关（SSE 会拖慢且干扰 token 统计）
+    stream: bool = False
     trace_dir: Path = field(default_factory=lambda: Path(".mini-harness/traces"))
     run_id: str = field(default_factory=lambda: f"run-{uuid.uuid4().hex[:8]}")
 
@@ -183,6 +188,7 @@ class LLM(Protocol):
         tools: list[dict] | None = None,
         max_tokens: int | None = None,
         purpose: str = "main",
+        on_text: "Callable[[str], None] | None" = None,
     ) -> LLMResponse:
         ...
 
@@ -212,6 +218,7 @@ class OpenAICompatLLM:
         tools: list[dict] | None = None,
         max_tokens: int | None = None,
         purpose: str = "main",
+        on_text: "Callable[[str], None] | None" = None,
     ) -> LLMResponse:
         del purpose  # 线上请求不需要它；它只用于调用方分支与 mock 断言
         payload: dict[str, Any] = {
@@ -224,6 +231,9 @@ class OpenAICompatLLM:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+
+        if on_text is not None:
+            return self._stream(payload, on_text)
 
         request = urllib.request.Request(
             f"{self.base_url}/chat/completions",
@@ -276,6 +286,83 @@ class OpenAICompatLLM:
         )
 
 
+    def _stream(
+        self, payload: dict[str, Any], on_text: "Callable[[str], None]"
+    ) -> LLMResponse:
+        """SSE 逐行解析：文本增量实时回调，tool_calls 按 index 累积。"""
+        payload = {**payload, "stream": True, "stream_options": {"include_usage": True}}
+        request = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                "Accept": "text/event-stream",
+            },
+            method="POST",
+        )
+        text_parts: list[str] = []
+        slots: dict[int, dict[str, str]] = {}
+        usage: dict[str, Any] = {}
+        self.last_model = self.model
+
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                for raw in response:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                    if chunk.get("model"):
+                        self.last_model = chunk["model"]
+                    for choice in chunk.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        piece = delta.get("content")
+                        if piece:
+                            text_parts.append(piece)
+                            on_text(piece)
+                        for call in delta.get("tool_calls") or []:
+                            index = int(call.get("index", 0))
+                            slot = slots.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                            if call.get("id"):
+                                slot["id"] = call["id"]
+                            function = call.get("function") or {}
+                            if function.get("name"):
+                                slot["name"] = function["name"]
+                            if function.get("arguments"):
+                                slot["arguments"] += function["arguments"]
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            error_cls = LLMError if exc.code in RETRYABLE_STATUS else LLMFinalError
+            raise error_cls(f"HTTP {exc.code}: {detail}", status=exc.code) from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise LLMError(str(exc)) from exc
+
+        calls: list[ToolCall] = []
+        for index in sorted(slots):
+            slot = slots[index]
+            try:
+                arguments = json.loads(slot["arguments"] or "{}")
+            except json.JSONDecodeError:
+                arguments = {"__raw_arguments__": slot["arguments"]}
+            calls.append(
+                ToolCall(
+                    call_id=slot["id"] or f"call_{index}",
+                    name=slot["name"],
+                    arguments=arguments if isinstance(arguments, dict) else {"value": arguments},
+                )
+            )
+        return LLMResponse(text="".join(text_parts), tool_calls=calls, usage=usage)
+
+
 class MockLLM:
     """按脚本返回固定响应，供测试与离线演示使用。
 
@@ -302,6 +389,7 @@ class MockLLM:
         tools: list[dict] | None = None,
         max_tokens: int | None = None,
         purpose: str = "main",
+        on_text: "Callable[[str], None] | None" = None,
     ) -> LLMResponse:
         self.calls.append(list(messages))
         self.max_tokens_seen.append(max_tokens)
@@ -310,6 +398,8 @@ class MockLLM:
             response = LLMResponse(text="(no more scripted responses)")
         else:
             response = self.script.pop(0)
+        if on_text is not None and response.text:
+            on_text(response.text)
         if not response.usage:
             response.usage = {
                 "prompt_tokens": self._prompt_tokens,

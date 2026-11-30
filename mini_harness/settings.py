@@ -1,0 +1,102 @@
+"""审批持久化：`~/.mini-harness/settings.json`。
+
+匹配顺序 **deny > allow > ask**（卡 3）：
+  deny 命中 → 直接拒绝（decided_by="settings"）
+  allow 命中 → 直接放行，不再询问
+  都不命中 → 交给后面的应答者（通常是交互式提问）
+
+规则形状：
+  {"allow": [{"tool": "bash", "match": "^python -m unittest"}], "deny": [...]}
+`match` 是正则，匹配"主体"——bash 是命令，write/edit/read 是路径。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+DEFAULT_PATH = Path.home() / ".mini-harness" / "settings.json"
+
+
+@dataclass
+class Rule:
+    tool: str
+    match: str
+
+    def hits(self, tool: str, subject: str) -> bool:
+        if self.tool not in {"*", tool}:
+            return False
+        try:
+            return re.search(self.match, subject or "") is not None
+        except re.error:
+            return False
+
+
+@dataclass
+class Settings:
+    path: Path = DEFAULT_PATH
+    allow: list[Rule] = field(default_factory=list)
+    deny: list[Rule] = field(default_factory=list)
+
+    @classmethod
+    def load(cls, path: Path | str | None = None) -> "Settings":
+        target = Path(path) if path is not None else DEFAULT_PATH
+        if not target.is_file():
+            return cls(path=target)
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return cls(path=target)
+        return cls(
+            path=target,
+            allow=[Rule(**item) for item in raw.get("allow", []) if _valid(item)],
+            deny=[Rule(**item) for item in raw.get("deny", []) if _valid(item)],
+        )
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, Any] = {
+            "allow": [{"tool": rule.tool, "match": rule.match} for rule in self.allow],
+            "deny": [{"tool": rule.tool, "match": rule.match} for rule in self.deny],
+        }
+        self.path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="",
+        )
+
+    # ---------- 判定 ----------
+
+    def decide(self, tool: str, subject: str) -> str | None:
+        """返回 'deny' / 'allow' / None，顺序固定 deny 优先。"""
+        for rule in self.deny:
+            if rule.hits(tool, subject):
+                return "deny"
+        for rule in self.allow:
+            if rule.hits(tool, subject):
+                return "allow"
+        return None
+
+    def allow_exact(self, tool: str, subject: str) -> None:
+        """把一条精确规则写进白名单（用户按 a 时调用）。"""
+        pattern = "^" + re.escape(subject) + "$"
+        if any(rule.tool == tool and rule.match == pattern for rule in self.allow):
+            return
+        self.allow.append(Rule(tool=tool, match=pattern))
+        self.save()
+
+
+def _valid(item: Any) -> bool:
+    return isinstance(item, dict) and isinstance(item.get("tool"), str) and isinstance(
+        item.get("match"), str
+    )
+
+
+def subject_of(tool: str, arguments: dict[str, Any]) -> str:
+    """规则匹配用的"主体"：bash 看命令，其余看路径。"""
+    if tool == "bash":
+        return str(arguments.get("command") or "")
+    return str(arguments.get("path") or "")

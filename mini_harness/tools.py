@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import os
 import re
+import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -25,6 +27,7 @@ from typing import Any, Callable
 
 from .approval import Approval
 from .runtime import ToolCall
+from .shell import Shell, shell_hint
 
 SKIP_DIRS = {
     ".git",
@@ -36,6 +39,22 @@ SKIP_DIRS = {
     "build",
     ".mini-harness",
 }
+
+# 卡 1：命中这些模式时 read 也需要审批（凭据不该被"只读工具"顺手读走）
+SENSITIVE_PATTERNS = (".env", "*.pem", "*.key", ".ssh/**", "**/.ssh/**", "id_rsa", "id_ed25519")
+
+
+def is_sensitive(relative: str) -> bool:
+    relative = relative.replace("\\", "/")
+    while relative.startswith("./"):
+        relative = relative[2:]
+    relative = relative.lstrip("/")
+    name = relative.rsplit("/", 1)[-1]
+    for pattern in SENSITIVE_PATTERNS:
+        if fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(name, pattern):
+            return True
+    return False
+
 
 DEFAULT_BUDGETS = {
     "read": 30_000,
@@ -63,6 +82,10 @@ class ToolSpec:
 class ToolContext:
     workspace: Path
     extra: dict[str, Any] | None = None
+
+    @property
+    def shell(self) -> Shell | None:
+        return (self.extra or {}).get("shell")
 
 
 @dataclass
@@ -110,8 +133,9 @@ class UnknownToolError(KeyError):
 
 
 class ToolRegistry:
-    def __init__(self) -> None:
+    def __init__(self, shell: Shell | None = None) -> None:
         self._specs: dict[str, ToolSpec] = {}
+        self.shell = shell
 
     def register(self, spec: ToolSpec) -> None:
         if spec.name in self._specs:
@@ -153,10 +177,16 @@ class ToolPipeline:
         approval: Approval,
         workspace: Path,
         budgets: dict[str, int] | None = None,
+        shell: Shell | None = None,
     ) -> None:
         self.registry = registry
         self.approval = approval
-        self.context = ToolContext(workspace=Path(workspace).resolve())
+        # 单一来源：registry 上记着这个工具集属于哪个 shell，pipeline 直接沿用
+        self.shell = shell if shell is not None else getattr(registry, "shell", None)
+        self.context = ToolContext(
+            workspace=Path(workspace).resolve(),
+            extra={"shell": self.shell} if self.shell is not None else None,
+        )
         self.budgets = {**DEFAULT_BUDGETS, **(budgets or {})}
         self.log: Any = None  # 由 loop 注入，用于把 trace 落盘
 
@@ -196,7 +226,12 @@ class ToolPipeline:
             return done(f"unknown tool: {call.name}. available: {known}", True)
 
         # ① 审批 gate
-        if spec.risk != "read":
+        needs_approval = spec.risk != "read"
+        if not needs_approval and spec.name == "read":
+            candidate = str(call.arguments.get("path") or "")
+            if is_sensitive(candidate):
+                needs_approval = True
+        if needs_approval:
             outcome = self.approval.request(
                 tool_name=call.name,
                 call_id=call.call_id,
@@ -411,37 +446,138 @@ def _decode_output(raw: bytes | str | None) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """杀掉整个进程组——只杀父进程会留下孙子进程。"""
+    try:
+        if os.name == "posix":
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        else:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                check=False,
+            )
+    except (ProcessLookupError, OSError):
+        proc.kill()
+
+
 def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
     command = args.get("command")
     if not isinstance(command, str) or not command.strip():
         raise ToolError("command must be a non-empty string")
+    shell = ctx.shell
+    if shell is None:
+        raise ToolError("no shell configured for this workspace")
+    hint = shell_hint(shell, command)
+    if hint is not None:
+        raise ToolError(hint)
+
     timeout_ms = int(args.get("timeout_ms", 60_000) or 60_000)
     timeout_s = max(0.1, timeout_ms / 1000.0)
-    try:
-        # 评审 B13(b)：按 bytes 收，再自己解码。写死 utf-8 会让中文 cmd 输出全乱码。
-        completed = subprocess.run(
-            command,
-            shell=True,
-            cwd=str(ctx.workspace),
-            capture_output=True,
-            timeout=timeout_s,
-        )
-    except subprocess.TimeoutExpired as exc:
-        partial = _decode_output(exc.stdout) + _decode_output(exc.stderr)
-        raise ToolError(
-            f"command timed out after {timeout_ms}ms; partial output:\n{partial}"
-        ) from exc
 
-    stdout = _decode_output(completed.stdout)
-    stderr = _decode_output(completed.stderr)
+    popen_kwargs: dict[str, Any] = {}
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+    else:
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+
+    proc = subprocess.Popen(
+        shell.wrap(command),
+        cwd=str(ctx.workspace),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **popen_kwargs,
+    )
+    try:
+        stdout_raw, stderr_raw = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        stdout_raw, stderr_raw = proc.communicate()
+        partial = _decode_output(stdout_raw) + _decode_output(stderr_raw)
+        raise ToolError(
+            f"command timed out after {timeout_ms}ms (process group killed); "
+            f"partial output:\n{partial}"
+        )
+
+    stdout = _decode_output(stdout_raw)
+    stderr = _decode_output(stderr_raw)
     parts = []
     if stdout:
         parts.append(stdout.rstrip("\n"))
     if stderr:
         parts.append(f"[stderr]\n{stderr.rstrip(chr(10))}")
     body = "\n".join(parts) if parts else "(no output)"
-    if completed.returncode != 0:
-        raise ToolError(f"exit code {completed.returncode}\n{body}")
+    if proc.returncode != 0:
+        raise ToolError(f"exit code {proc.returncode}\n{body}")
+    return body
+
+
+def _ls(args: dict[str, Any], ctx: ToolContext) -> str:
+    root = safe_path(ctx.workspace, args.get("path") or ".")
+    ignore = set(args.get("ignore") or [".git", ".mini-harness", "__pycache__"])
+    limit = int(args.get("limit", 200) or 200)
+    depth_limit = int(args.get("depth", 3) or 3)
+    if not root.exists():
+        raise ToolError(f"path not found: {args.get('path')}")
+
+    lines: list[str] = []
+
+    def walk(directory: Path, prefix: str, depth: int) -> None:
+        if depth > depth_limit or len(lines) >= limit:
+            return
+        try:
+            entries = sorted(directory.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
+        except OSError as exc:
+            lines.append(f"{prefix}!{exc}")
+            return
+        for entry in entries:
+            if len(lines) >= limit:
+                return
+            if entry.name in ignore:
+                continue
+            if entry.is_dir():
+                lines.append(f"{prefix}{entry.name}/")
+                walk(entry, prefix + "  ", depth + 1)
+            else:
+                try:
+                    size = entry.stat().st_size
+                except OSError:
+                    size = 0
+                lines.append(f"{prefix}{entry.name}  {size} B")
+
+    walk(root, "", 1)
+    body = "\n".join(lines) if lines else "(empty)"
+    if len(lines) >= limit:
+        body += f"\n... truncated at {limit} entries"
+    return body
+
+
+def _glob(args: dict[str, Any], ctx: ToolContext) -> str:
+    pattern = args.get("pattern")
+    if not isinstance(pattern, str) or not pattern.strip():
+        raise ToolError("pattern must be a non-empty string")
+    root = safe_path(ctx.workspace, args.get("path") or ".")
+    limit = int(args.get("limit", 200) or 200)
+    if not root.exists():
+        raise ToolError(f"path not found: {args.get('path')}")
+
+    matches: list[str] = []
+    for path in sorted(root.glob(pattern)):
+        if not path.is_file():
+            continue
+        try:
+            relative = path.relative_to(ctx.workspace)
+        except ValueError:
+            continue
+        if any(part in SKIP_DIRS for part in relative.parts):
+            continue
+        matches.append(relative.as_posix())
+
+    if not matches:
+        return f"no files match {pattern!r} under {args.get('path') or '.'}"
+    body = "\n".join(matches[:limit])
+    if len(matches) > limit:
+        body += f"\n... showing {limit} of {len(matches)}"
     return body
 
 
@@ -450,8 +586,51 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def default_registry() -> ToolRegistry:
-    registry = ToolRegistry()
+def default_registry(shell: Shell | None = None) -> ToolRegistry:
+    shell_name = shell.name if shell is not None else "unknown"
+    registry = ToolRegistry(shell)
+    registry.register(
+        ToolSpec(
+            name="ls",
+            description=(
+                "List a directory tree. Each line is 'name/' for a directory or "
+                "'name  N B' for a file. Prefer this over shell listing."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "default": "."},
+                    "ignore": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "names to skip",
+                    },
+                    "depth": {"type": "integer", "default": 3},
+                    "limit": {"type": "integer", "default": 200},
+                },
+                "required": [],
+            },
+            risk="read",
+            handler=_ls,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="glob",
+            description="Find files by glob pattern (supports **). Returns relative paths.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string", "default": "."},
+                    "limit": {"type": "integer", "default": 200},
+                },
+                "required": ["pattern"],
+            },
+            risk="read",
+            handler=_glob,
+        )
+    )
     registry.register(
         ToolSpec(
             name="read",
@@ -531,7 +710,10 @@ def default_registry() -> ToolRegistry:
     registry.register(
         ToolSpec(
             name="bash",
-            description="Run a shell command in the workspace. Use for tests and git.",
+            description=(
+                f"Run a command through {shell_name} on this host. "
+                "Use for tests and git. Prefer ls/glob/read over shell listing."
+            ),
             parameters={
                 "type": "object",
                 "properties": {

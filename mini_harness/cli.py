@@ -1,12 +1,12 @@
 """命令行入口。
 
-用法：
-    python -m mini_harness chat                 # 交互模式
-    python -m mini_harness run "把 a.py 里的 1 改成 2"
-    python -m mini_harness note "测试命令是 make test-fast"
-    python -m mini_harness smoke                # 离线自检（有断言，失败返回 1）
+会话（卡 4）：
+    python -m mini_harness chat                    # 新会话
+    python -m mini_harness chat --list             # 列出历史会话
+    python -m mini_harness chat --resume <id>      # 接着指定会话
+    python -m mini_harness chat --continue         # 接着最近一个
 
-环境变量：MINI_API_KEY / MINI_API_BASE / MINI_MODEL / MINI_ARM
+存储布局：`<workspace>/.mini-harness/sessions/<id>/{session.jsonl, traces/}`
 """
 
 from __future__ import annotations
@@ -14,21 +14,79 @@ from __future__ import annotations
 import argparse
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import ARMS, Config, LLMResponse, MockLLM, ToolCall, build_agent
 from .approval import CLIAnswerer
 from .runtime import LLMError
+from .settings import Settings
+
+
+def _sessions_root(workspace: Path) -> Path:
+    return workspace / ".mini-harness" / "sessions"
+
+
+def _list_sessions(workspace: Path) -> int:
+    root = _sessions_root(workspace)
+    if not root.is_dir():
+        print("还没有历史会话")
+        return 0
+    rows = []
+    for directory in sorted(root.iterdir()):
+        log = directory / "session.jsonl"
+        if not log.is_file():
+            continue
+        rows.append((directory.name, log.stat().st_size, log.stat().st_mtime))
+    if not rows:
+        print("还没有历史会话")
+        return 0
+    rows.sort(key=lambda row: row[2], reverse=True)
+    print(f"{'id':28s} {'事件大小':>10s}  最后活动")
+    for name, size, mtime in rows:
+        stamp = time.strftime("%m-%d %H:%M", time.localtime(mtime))
+        print(f"{name:28s} {size:10d}  {stamp}")
+    return 0
+
+
+def _latest_session(workspace: Path) -> str | None:
+    root = _sessions_root(workspace)
+    if not root.is_dir():
+        return None
+    best: tuple[float, str] | None = None
+    for directory in root.iterdir():
+        log = directory / "session.jsonl"
+        if not log.is_file():
+            continue
+        mtime = log.stat().st_mtime
+        if best is None or mtime > best[0]:
+            best = (mtime, directory.name)
+    return best[1] if best else None
+
+
+def _new_session_id() -> str:
+    return time.strftime("s%Y%m%d-%H%M%S")
 
 
 def _print_turn(result) -> None:
-    print(f"\n[{result.reason}] steps={result.steps} compactions={result.compactions}")
+    print(f"\n[{result.reason}] steps={result.steps}")
     if result.final_text:
         print(result.final_text)
 
 
+def _print_cost(result) -> None:
+    """卡 4：一屏内看到本轮成本。"""
+    cached = f" (cached {result.cached_tokens:,})" if result.cached_tokens else ""
+    compress = f" · 压缩 {result.compactions} 次" if result.compactions else ""
+    prune = f" · 剪枝 {result.prunes}" if result.prunes else ""
+    print(
+        f"  ↳ {result.steps} 步 · prompt {result.prompt_tokens:,}{cached} · "
+        f"completion {result.completion_tokens:,} · {result.wall_ms / 1000:.1f}s"
+        f" · 压缩开销 {result.compaction_tokens:,}{compress}{prune}"
+    )
+
+
 def _smoke_script() -> list[LLMResponse]:
-    """覆盖成功、工具失败、未知工具三条路径——否则不叫自检，只叫演示（评审 B12）。"""
     return [
         LLMResponse(
             text="",
@@ -69,8 +127,8 @@ def _run_smoke(agent) -> int:
         print(f"  [{'PASS' if passed else 'FAIL'}] {name}")
         if not passed:
             failed += 1
+    _print_cost(result)
     print(f"\n日志：{agent.log.path}")
-    print(f"trace：{agent.tracer.path}")
     if failed:
         print(f"\n自检失败：{failed} 项未通过", file=sys.stderr)
         return 1
@@ -83,7 +141,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", default=".", help="agent 的工作目录（默认当前目录）")
     parser.add_argument("--arm", default=None, choices=sorted(ARMS))
     parser.add_argument("--mock", action="store_true", help="用离线脚本代替真实模型")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--list", action="store_true", dest="list_sessions")
+    parser.add_argument("--resume", default=None, metavar="ID")
+    parser.add_argument("--continue", action="store_true", dest="continue_last")
+    parser.add_argument("--session", default=None, metavar="ID")
+    sub = parser.add_subparsers(dest="command", required=False)
 
     sub.add_parser("chat", help="交互模式")
     run_parser = sub.add_parser("run", help="跑一轮就退出")
@@ -93,10 +155,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("smoke", help="离线自检（带断言）")
 
     args = parser.parse_args(argv)
+    workspace = Path(args.workspace).resolve()
+
+    if args.list_sessions:
+        return _list_sessions(workspace)
 
     if args.command == "smoke":
-        # P1-9：自检必须用一次性工作区；examples/ 只当只读 fixture，
-        # 否则它的 session.jsonl 会随"这台机器跑过几次 smoke"而漂移。
         with tempfile.TemporaryDirectory(prefix="mh-smoke-") as tmp:
             smoke_workspace = Path(tmp)
             (smoke_workspace / "AGENTS.md").write_text(
@@ -110,20 +174,38 @@ def main(argv: list[str] | None = None) -> int:
             )
             return _run_smoke(smoke_agent)
 
-    workspace = Path(args.workspace).resolve()
     config = Config.from_env(workspace, arm=args.arm)
+    config.stream = args.command in {None, "chat", "run"}
+
+    session_id = args.session or args.resume
+    if session_id is None and args.continue_last:
+        session_id = _latest_session(workspace)
+        if session_id is None:
+            print("没有可继续的会话", file=sys.stderr)
+            return 2
+    if session_id is None:
+        session_id = _new_session_id()
+    if args.command in {None, "chat"}:
+        print(f"会话 {session_id}（--list 看历史，--continue 接着最近一个）")
 
     offline = args.mock
     llm = MockLLM(_smoke_script()) if offline else None
-
     if not config.api_key and not offline:
         print("缺少 MINI_API_KEY（或用 --mock 离线运行）", file=sys.stderr)
         return 2
 
+    settings = Settings.load(config.settings_path)
+    def _emit(piece: str) -> None:
+        print(piece, end="", flush=True)
+
     agent = build_agent(
         config,
         llm=llm,
-        answerer=CLIAnswerer() if not offline else None,
+        session_id=session_id,
+        on_text=_emit if config.stream else None,
+        answerer=(
+            CLIAnswerer(workspace=workspace, settings=settings) if not offline else None
+        ),
     )
 
     if args.command == "note":
@@ -134,7 +216,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "run":
         try:
-            _print_turn(agent.run_turn(args.prompt))
+            result = agent.run_turn(args.prompt)
+            _print_turn(result)
+            _print_cost(result)
+        except KeyboardInterrupt:
+            print("\n已中断", file=sys.stderr)
+            return 130
         except LLMError as exc:
             print(f"模型调用失败：{exc}", file=sys.stderr)
             return 1
@@ -165,7 +252,12 @@ def main(argv: list[str] | None = None) -> int:
             print("已写入 AGENTS.md（下一轮生效）")
             continue
         try:
-            _print_turn(agent.run_turn(line))
+            result = agent.run_turn(line)
+            _print_turn(result)
+            _print_cost(result)
+        except KeyboardInterrupt:
+            # 卡 2：loop 已经写过 turn_end(aborted) 并补齐了结果，这里只负责不退出
+            print("\n已中断（会话已保存，可用 --continue 接着跑）", file=sys.stderr)
         except LLMError as exc:
             print(f"模型调用失败：{exc}", file=sys.stderr)
     return 0
