@@ -23,17 +23,14 @@ from .compaction import Compactor
 from .guard import RepeatGuard
 from .log import LogStore, estimate_text_tokens
 from .memory import MemoryManager, RefTooLarge, expand_refs
+from .prompt import IDENTITY, SystemPrompt
 from .runtime import Config, LLM, LLMError, Tracer
 from .tools import ToolPipeline, ToolRegistry, render_todos
 
 DOC_SOURCE_MARKER = "约定文件来源"
 
-BASE_SYSTEM_PROMPT = (
-    "You are a coding agent running in a local workspace.\n"
-    "Use the provided tools to inspect and modify files. Prefer reading before editing.\n"
-    "When a tool fails, inspect the error before retrying with the same arguments.\n"
-    "Finish by stating what you changed."
-)
+# 卡 17：正文搬到 prompt.py 的分区组装器里，这里保留别名以免破坏外部引用
+BASE_SYSTEM_PROMPT = IDENTITY
 
 
 @dataclass
@@ -94,6 +91,9 @@ class AgentLoop:
         self.guard = guard or RepeatGuard()
         self.agent_key = agent_key
         self.on_text = on_text
+        self.system_prompt = SystemPrompt(
+            disabled=tuple(config.disabled_prompt_sections)
+        )
         self._turn_counter = 0
         self._doc_logged = any(
             event.type == "user_message" and event.payload.get("source") == "doc"
@@ -133,13 +133,29 @@ class AgentLoop:
         self.guard.reset(self.agent_key)
 
         started = time.perf_counter()
+        self._turn_started = started
+        self._turn_sections = {"system": 0, "doc": 0, "history": 0, "tools": 0}
         compactions: list[dict[str, Any]] = []
         main_prompt_tokens = 0
         main_completion_tokens = 0
         main_cached_tokens = 0
         steps = 0
 
+        deadline = started + self.config.max_turn_seconds
         while steps < self.config.max_steps:
+            if time.perf_counter() > deadline:
+                self.log.append(
+                    "notice",
+                    {
+                        "text": f"本轮超过 {self.config.max_turn_seconds:.0f}s 预算，收尾",
+                        "kind": "timeout",
+                    },
+                )
+                return self._close(
+                    turn_id, steps, "timeout", None, compactions,
+                    main_prompt_tokens, main_completion_tokens,
+                    main_cached_tokens, started,
+                )
             steps += 1
             compaction = self.compactor.compact_if_needed("pressure", turn_id=turn_id)
             if compaction:
@@ -148,8 +164,10 @@ class AgentLoop:
             # 注入决策的唯一来源（P1：原先 loop 自己判 doc_mode，
             # 导致 MemoryManager.doc_text_for_system 成了没人调用的死代码）
             system_doc = self.memory.doc_text_for_system(doc_text)
-            system = (
-                f"{system_doc}\n\n{BASE_SYSTEM_PROMPT}" if system_doc else BASE_SYSTEM_PROMPT
+            # 卡 17：分区组装，时间与本轮耗时每步重新注入
+            system = self.system_prompt.render(
+                rules=system_doc,
+                elapsed_s=time.perf_counter() - started,
             )
 
             messages = [{"role": "system", "content": system}, *self.log.derive_messages()]
@@ -367,6 +385,11 @@ class AgentLoop:
         system_tokens = estimate_text_tokens(system)
         tools_tokens = estimate_text_tokens(json.dumps(tools_schema, ensure_ascii=False))
 
+        self._turn_sections["system"] += system_tokens
+        self._turn_sections["doc"] += injected
+        self._turn_sections["history"] += recorded_prompt
+        self._turn_sections["tools"] += tools_tokens
+
         self.tracer.step(
             {
                 "kind": "step",
@@ -379,6 +402,9 @@ class AgentLoop:
                 "prompt_tokens_estimated": recorded_prompt,
                 "ttft_ms": ttft_ms,
                 "llm_ms": llm_ms,
+                "turn_elapsed_s": round(
+                    time.perf_counter() - self._turn_started, 3
+                ),
                 # 卡 7：token 分区（估算，标注在字段名里）
                 "tokens": {
                     "system_estimated": system_tokens,
@@ -487,6 +513,9 @@ class AgentLoop:
                 "prompt_tokens": main_prompt_tokens,
                 "completion_tokens": main_completion_tokens,
                 # B2：压缩开销独立成列，否则"省了多少"没有意义。
+                "cache_hit": main_cached_tokens,
+                "cache_miss": max(0, main_prompt_tokens - main_cached_tokens),
+                "tokens_by_section": dict(getattr(self, "_turn_sections", {})),
                 "compaction_prompt_tokens": compaction_prompt_tokens,
                 "compaction_completion_tokens": compaction_completion_tokens,
                 "doc_tokens_injected": self._doc_injected_now(),

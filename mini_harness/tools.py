@@ -547,7 +547,8 @@ def _bash_bg(args: dict[str, Any], ctx: ToolContext) -> str:
     hint = shell_hint(shell, command)
     if hint is not None:
         raise ToolError(hint)
-    job = _jobs(ctx).start(shell, command, ctx.workspace)
+    timeout_s = float((ctx.extra or {}).get("tool_timeout_s") or 120.0)
+    job = _jobs(ctx).start(shell, command, ctx.workspace, timeout_s=timeout_s)
     return f"started {job.id} pid={job.pid} log=jobs/{job.log_path.name}"
 
 
@@ -597,8 +598,12 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
     if hint is not None:
         raise ToolError(hint)
 
-    timeout_ms = int(args.get("timeout_ms", 60_000) or 60_000)
-    timeout_s = max(0.1, timeout_ms / 1000.0)
+    # 卡 15：子进程类工具的硬截止来自配置，参数只能往小调
+    ceiling = float((ctx.extra or {}).get("tool_timeout_s") or 120.0)
+    requested = args.get("timeout_ms")
+    timeout_s = min(float(requested) / 1000.0, ceiling) if requested else ceiling
+    timeout_ms = int(timeout_s * 1000)
+    timeout_s = max(0.1, timeout_s)
 
     popen_kwargs: dict[str, Any] = {}
     if os.name == "posix":

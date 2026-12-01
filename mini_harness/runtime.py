@@ -53,6 +53,12 @@ class Config:
     arm: str = "DpC"
 
     max_steps: int = 25
+    # 卡 15：进程内的一轮必须能被打断——预算在每步边界检查
+    max_turn_seconds: float = 600.0
+    # 卡 17：system prompt 里哪些分区要关掉
+    disabled_prompt_sections: tuple[str, ...] = ()
+    # 卡 15：子进程类工具的硬截止（bash / bash_bg）
+    tool_timeout_s: float = 120.0
     max_retries: int = 2
     retry_backoff_s: tuple[float, ...] = (1.0, 3.0)
 

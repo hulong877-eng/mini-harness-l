@@ -86,6 +86,34 @@ def _rate(records: list[dict], arm: str, metric: str, tasks: set[str] | None = N
     return statistics.fmean(values) if values else None
 
 
+def cache_stats(records: list[dict]) -> dict[str, dict]:
+    """卡 23：命中率 + 估算成本。两列之和与 prompt_tokens 的偏差单独报出来。"""
+    out: dict[str, dict] = defaultdict(
+        lambda: {"hit": 0, "miss": 0, "completion": 0, "prompt": 0}
+    )
+    for record in records:
+        entry = out[record["arm"]]
+        entry["hit"] += int(record.get("cache_hit") or 0)
+        entry["miss"] += int(record.get("cache_miss") or 0)
+        entry["completion"] += int(record.get("completion_tokens") or 0)
+        entry["prompt"] += int(record.get("prompt_tokens") or 0)
+    return dict(out)
+
+
+def estimate_cost(stats: dict, pricing: dict) -> float | None:
+    try:
+        in_price = float(pricing["input_per_mtok"])
+        cached_price = float(pricing["cached_per_mtok"])
+        out_price = float(pricing["output_per_mtok"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (
+        stats["hit"] * cached_price
+        + stats["miss"] * in_price
+        + stats["completion"] * out_price
+    ) / 1_000_000
+
+
 def aggregate_tools(records: list[dict]) -> dict[str, dict]:
     """卡 7：按工具聚合耗时。数据来自每条记录指向的 trace。"""
     stats: dict[str, dict] = defaultdict(lambda: {"calls": 0, "total_ms": 0, "errors": 0})
@@ -115,6 +143,17 @@ def did(records: list[dict], tasks: set[str] | None, metric: str = "convention_o
     return (rates["DpC"] - rates["DvC"]) - (rates["Dp"] - rates["Dv"])
 
 
+def _load_pricing(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    pricing = data.get("pricing")
+    return pricing if isinstance(pricing, dict) else None
+
+
 def main(argv: list[str] | None = None) -> int:
     ensure_utf8_stdout()
     parser = argparse.ArgumentParser(prog="eval.report")
@@ -124,6 +163,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--allow-mixed", action="store_true", help="允许混入多套任务集")
     parser.add_argument("--batch-id", default=None)
+    parser.add_argument(
+        "--settings",
+        default=str(Path.home() / ".mini-harness" / "settings.json"),
+        help="从这里读 pricing（元/百万 token）；不存在就跳过成本",
+    )
     args = parser.parse_args(argv)
 
     records = load_records(
@@ -208,6 +252,20 @@ def main(argv: list[str] | None = None) -> int:
         f"  配对样本：convention {len(convention_tasks)} 个任务 × "
         f"{max(1, len([r for r in records if r['arm'] == 'L']))} 次"
     )
+
+    print("\n表 5 · 缓存与成本（估算口径）")
+    pricing = _load_pricing(Path(args.settings)) if args.settings else None
+    for arm, stats in sorted(cache_stats(records).items()):
+        total = stats["hit"] + stats["miss"]
+        rate = (stats["hit"] / total * 100) if total else 0.0
+        line = f"  {arm:5s} 命中率 {rate:5.1f}%  hit={stats['hit']:,} miss={stats['miss']:,}"
+        if pricing:
+            cost = estimate_cost(stats, pricing)
+            line += f"  估算成本 {cost:.4f} 元" if cost is not None else "  单价不完整"
+        else:
+            line += "  （未配置 pricing，跳过成本）"
+        drift = (total - stats["prompt"]) / stats["prompt"] * 100 if stats["prompt"] else 0.0
+        print(line + f"  |  hit+miss 与 prompt 偏差 {drift:+.1f}%")
 
     print("\n表 4 · 工具耗时（来自 trace）")
     tool_stats = aggregate_tools(records)

@@ -9,9 +9,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -35,54 +37,95 @@ class Job:
     # 但字段保留，close() 时可以做幂等收尾（避免重复关闭报错）。
     handle: object | None = None
     thread: threading.Thread | None = None
+    timer: threading.Timer | None = None
     killed: bool = False
     exit_code: int | None = None
     extra: dict = field(default_factory=dict)
 
     def status(self) -> str:
+        """卡 14：只看自己的进程句柄，绝不按 pid 反查。
+
+        之前用 `tasklist` 反查 pid：在禁止 tasklist 的机器上它恒失败，
+        于是所有 job 都被判"已退出"，close() 直接跳过回收——
+        子进程活着、cwd 还钉在 workspace 上，临时目录删不掉。
+        """
         if self.killed:
             return "killed"
-        if self.proc is not None:
-            code = self.proc.poll()
-            if code is None:
-                return "running"
-            self.exit_code = code
-            return f"exited({code})"
-        # 跨进程：没有句柄，只能看 pid 还在不在
-        return "running" if pid_alive(self.pid) else "exited(unknown)"
+        if self.proc is None:
+            return "exited(unknown)"
+        code = self.proc.poll()
+        if code is None:
+            return "running"
+        self.exit_code = code
+        return f"exited({code})"
+
+
+STILL_ACTIVE = 259
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+ERROR_ACCESS_DENIED = 5
 
 
 def pid_alive(pid: int) -> bool:
+    """卡 14：不依赖 tasklist。
+
+    Windows 上用 OpenProcess + GetExitCodeProcess；POSIX 用 kill(pid, 0)。
+    tasklist 在受限环境里会被拒绝，返回空输出，导致"活着"被误判成"已退出"。
+    """
     if pid <= 0:
         return False
-    try:
-        if os.name == "posix":
+    if os.name == "posix":
+        try:
             os.kill(pid, 0)
-        else:
-            completed = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}"],
-                capture_output=True,
-                text=True,
-                errors="replace",
-            )
-            return str(pid) in (completed.stdout or "")
-    except (ProcessLookupError, PermissionError, OSError):
-        return False
-    return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True  # 存在但不属于我们
+        except OSError:
+            return False
+        return True
+
+    if sys.platform != "win32":  # pragma: no cover - 防御
+        return True
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # 拒绝访问 => 进程存在 <=> 错误码 5
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
-    try:
+    """杀掉整棵进程树；之后一律 wait 回收，避免僵尸/句柄残留。"""
+    if proc.poll() is None:
         if os.name == "posix":
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
         else:
-            subprocess.run(
+            completed = subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
                 check=False,
             )
-    except (ProcessLookupError, OSError):
-        proc.kill()
+            if completed.returncode != 0:  # taskkill 不可用或被拒
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+    try:
+        proc.wait(timeout=KILL_WAIT_S)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 class JobManager:
@@ -94,7 +137,9 @@ class JobManager:
 
     # ---------- 生命周期 ----------
 
-    def start(self, shell: Shell, command: str, workspace: Path) -> Job:
+    def start(
+        self, shell: Shell, command: str, workspace: Path, timeout_s: float | None = None
+    ) -> Job:
         self._counter += 1
         job_id = f"job-{int(time.time())}-{self._counter}"
         log_path = self.jobs_dir / f"{job_id}.log"
@@ -127,8 +172,18 @@ class JobManager:
             target=self._pump, args=(job,), name=f"job-pump-{job_id}", daemon=True
         )
         job.thread.start()
+        if timeout_s and timeout_s > 0:
+            # 卡 15：后台任务也有硬截止，到点由定时器杀进程组
+            job.timer = threading.Timer(timeout_s, self._on_timeout, args=(job,))
+            job.timer.daemon = True
+            job.timer.start()
         self._jobs[job_id] = job
         return job
+
+    def _on_timeout(self, job: Job) -> None:
+        if job.proc is not None and job.proc.poll() is None:
+            job.killed = True
+            _kill_tree(job.proc)
 
     def _pump(self, job: Job) -> None:
         """把子进程输出泵进日志文件，超过 2MB 后继续排空但不再写。"""
@@ -166,13 +221,7 @@ class JobManager:
         if job.status().startswith("exited"):
             return True, f"{job_id} already {job.status()}"
         if job.proc is not None:
-            _kill_tree(job.proc)
-            # 必须 reap：不 wait 的话子进程会变僵尸，os.kill(pid, 0) 对僵尸仍返回成功，
-            # 于是"杀掉了"会被误判成"还活着"（CI 上就是这么挂的）。
-            try:
-                job.proc.wait(timeout=KILL_WAIT_S)
-            except subprocess.TimeoutExpired:
-                pass
+            _kill_tree(job.proc)  # 内含 wait，兼作 reap
             alive = job.proc.poll() is None
         else:
             try:
@@ -221,16 +270,16 @@ class JobManager:
         """
         closed = 0
         for job in list(self._jobs.values()):
-            if job.status().startswith("running"):
-                if job.proc is not None:
-                    _kill_tree(job.proc)
-                try:
-                    if job.proc is not None:
-                        job.proc.wait(timeout=KILL_WAIT_S)
-                except (subprocess.TimeoutExpired, OSError):
-                    pass
-                job.killed = True
-                closed += 1
+            # 卡 14：不看 status。判定可能出错，回收不能出错——
+            # 对每个 job 都走一遍 kill/wait 的幂等路径。
+            was_running = job.proc is not None and job.proc.poll() is None
+            if job.proc is not None:
+                _kill_tree(job.proc)
+                if was_running:
+                    job.killed = True
+                    closed += 1
+            if job.timer is not None:
+                job.timer.cancel()
             if job.thread is not None:
                 job.thread.join(timeout=KILL_WAIT_S)
         return closed

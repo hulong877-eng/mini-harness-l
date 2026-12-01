@@ -32,6 +32,14 @@ jobs:
       - name: smoke (offline, 6 assertions)
         run: python -m mini_harness smoke
 
+      - name: trace smoke
+        shell: bash
+        run: |
+          tmp="$(mktemp -d)"
+          python -m mini_harness --mock --workspace "$tmp" run "列出文件"
+          python -m mini_harness --workspace "$tmp" trace --last
+          rm -rf "$tmp"
+
       - name: LF / BOM hygiene
         shell: python
         run: |

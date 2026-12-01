@@ -133,6 +133,7 @@ def build_agent(
         "todo_sink": lambda items: log.append("todo_update", {"items": items}),
         "jobs": JobManager(state / "jobs"),
         "asker": asker,
+        "tool_timeout_s": config.tool_timeout_s,
     }
 
     doc = DocStore(

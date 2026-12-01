@@ -40,6 +40,8 @@ class Settings:
     path: Path = DEFAULT_PATH
     allow: list[Rule] = field(default_factory=list)
     deny: list[Rule] = field(default_factory=list)
+    # 卡 23：单价（元/百万 token）——不配置就不算成本，别编数字
+    pricing: dict | None = None
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> "Settings":
@@ -54,6 +56,7 @@ class Settings:
             path=target,
             allow=[Rule(**item) for item in raw.get("allow", []) if _valid(item)],
             deny=[Rule(**item) for item in raw.get("deny", []) if _valid(item)],
+            pricing=raw.get("pricing") if isinstance(raw.get("pricing"), dict) else None,
         )
 
     def save(self) -> None:
