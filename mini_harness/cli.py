@@ -18,6 +18,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .console import ensure_utf8_stdout
 from . import ARMS, Config, LLMResponse, MockLLM, ToolCall, build_agent
 from .approval import CLIAnswerer
 from .runtime import LLMError
@@ -236,6 +237,7 @@ def _run_smoke(agent) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdout()
     parser = argparse.ArgumentParser(prog="mini_harness", description="mini-harness CLI")
     parser.add_argument("--workspace", default=".", help="agent 的工作目录（默认当前目录）")
     parser.add_argument("--arm", default=None, choices=sorted(ARMS))

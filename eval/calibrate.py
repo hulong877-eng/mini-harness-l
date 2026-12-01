@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+
+from mini_harness.console import ensure_utf8_stdout
 import argparse
 import sys
 import tempfile
@@ -130,6 +132,7 @@ def check_convention_is_read() -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdout()
     parser = argparse.ArgumentParser(prog="eval.calibrate")
     parser.add_argument("--skip-network", action="store_true")
     parser.add_argument(

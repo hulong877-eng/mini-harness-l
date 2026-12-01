@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+
+from mini_harness.console import ensure_utf8_stdout
 import argparse
 import json
 import statistics
@@ -114,6 +116,7 @@ def did(records: list[dict], tasks: set[str] | None, metric: str = "convention_o
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdout()
     parser = argparse.ArgumentParser(prog="eval.report")
     parser.add_argument("--results", default=str(DEFAULT_RESULTS))
     parser.add_argument("--metric", default="convention_ok")

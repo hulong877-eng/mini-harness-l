@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+
+from mini_harness.console import ensure_utf8_stdout
 import argparse
 import hashlib
 import json
@@ -302,6 +304,7 @@ def _report_line(done: int, total: int, record: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdout()
     parser = argparse.ArgumentParser(prog="eval.runner")
     parser.add_argument("--arms", nargs="*", default=["L", "LC", "Dv", "Dp", "DvC", "DpC"])
     parser.add_argument("--tasks", nargs="*", default=None)

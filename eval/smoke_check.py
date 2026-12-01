@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+
+from mini_harness.console import ensure_utf8_stdout
 import argparse
 import json
 import statistics
@@ -116,6 +118,7 @@ def check_token_scale(records: list[dict]) -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_stdout()
     parser = argparse.ArgumentParser(prog="eval.smoke_check")
     parser.add_argument("--results", default=str(DEFAULT_RESULTS))
     parser.add_argument("--run-id", default=None)

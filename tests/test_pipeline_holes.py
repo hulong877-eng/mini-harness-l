@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -187,10 +189,11 @@ class R2FingerprintTests(unittest.TestCase):
                 "env": {"tasks_sha256": sha},
             }
             (arm_dir / "rep1.json").write_text(json.dumps(record), encoding="utf-8")
-        self.assertEqual(report.main(["--results", str(results)]), 3)
-        self.assertEqual(
-            report.main(["--results", str(results), "--allow-mixed"]), 0
-        )
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(report.main(["--results", str(results)]), 3)
+            self.assertEqual(
+                report.main(["--results", str(results), "--allow-mixed"]), 0
+            )
 
 
 class ShuffleTests(unittest.TestCase):
