@@ -504,6 +504,29 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
+def _ask_user(args: dict[str, Any], ctx: ToolContext) -> str:
+    """卡 13：向人提问。没有交互通道时明确返回 unavailable，让模型自己继续。"""
+    question = args.get("question")
+    if not isinstance(question, str) or not question.strip():
+        raise ToolError("question must be a non-empty string")
+    options = args.get("options") or []
+    if not isinstance(options, list):
+        raise ToolError("options must be a list of strings")
+    asker = (ctx.extra or {}).get("asker")
+    if asker is None:
+        return (
+            "unavailable: no interactive channel in this mode "
+            "(non-interactive run); proceed with your best judgement"
+        )
+    try:
+        answer = asker(question, [str(option) for option in options])
+    except Exception as exc:  # noqa: BLE001 —— 提问失败不该炸掉主循环
+        return f"unavailable: {type(exc).__name__}: {exc}"
+    if answer is None:
+        return "unavailable: the user did not answer"
+    return f"user answered: {answer}"
+
+
 def _jobs(ctx: ToolContext):
     manager = (ctx.extra or {}).get("jobs")
     if manager is None:
@@ -871,6 +894,26 @@ def default_registry(shell: Shell | None = None) -> ToolRegistry:
             },
             risk="danger",
             handler=_bash_bg,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="ask_user",
+            description=(
+                "Ask the human a question when you are genuinely blocked on a decision. "
+                "Provide options when the answer is a choice. In non-interactive runs "
+                "this returns unavailable and you must decide yourself."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "options": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["question"],
+            },
+            risk="read",
+            handler=_ask_user,
         )
     )
     registry.register(

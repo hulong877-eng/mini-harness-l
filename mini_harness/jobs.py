@@ -30,6 +30,9 @@ class Job:
     log_path: Path
     started_at: float
     proc: subprocess.Popen | None = None
+    # 卡 11：记录父进程这份句柄。Popen 之后立刻交给子进程继承并关闭，
+    # 但字段保留，close() 时可以做幂等收尾（避免重复关闭报错）。
+    handle: object | None = None
     killed: bool = False
     exit_code: int | None = None
     extra: dict = field(default_factory=dict)
@@ -85,6 +88,7 @@ class JobManager:
         self.jobs_dir = Path(jobs_dir)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, Job] = {}
+        self._open_handles: set = set()
         self._counter = 0
 
     # ---------- 生命周期 ----------
@@ -94,6 +98,7 @@ class JobManager:
         job_id = f"job-{int(time.time())}-{self._counter}"
         log_path = self.jobs_dir / f"{job_id}.log"
         handle = open(log_path, "ab")
+        self._open_handles.add(handle)
         popen_kwargs: dict = {}
         if os.name == "posix":
             popen_kwargs["start_new_session"] = True
@@ -109,8 +114,10 @@ class JobManager:
                 **popen_kwargs,
             )
         finally:
-            # 子进程已经继承了句柄，父进程这边可以关掉
+            # 子进程已经继承了句柄；父进程这份必须立刻关掉，
+            # 否则 Windows 上临时目录清理会报 PermissionError (WinError 32)。
             handle.close()
+            self._open_handles.discard(handle)
 
         job = Job(
             id=job_id,
@@ -119,6 +126,7 @@ class JobManager:
             log_path=log_path,
             started_at=time.time(),
             proc=proc,
+            handle=None,
         )
         self._jobs[job_id] = job
         return job
@@ -172,6 +180,38 @@ class JobManager:
             "status": job.status(),
             "truncated": truncated,
         }
+
+    def close(self) -> int:
+        """卡 11：进程退出前收尾——杀掉存活 job、等它们真的结束、关掉残留句柄。
+
+        这是 Windows 上 PermissionError 的根因：被 kill 的子进程仍短暂持有日志文件，
+        临时目录清理就会失败。
+        """
+        closed = 0
+        for job in list(self._jobs.values()):
+            if job.status().startswith("running"):
+                if job.proc is not None:
+                    _kill_tree(job.proc)
+                try:
+                    if job.proc is not None:
+                        job.proc.wait(timeout=KILL_WAIT_S)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+                job.killed = True
+                closed += 1
+            if job.handle is not None:
+                try:
+                    job.handle.close()
+                except Exception:  # noqa: BLE001 —— 收尾失败不该盖住主流程
+                    pass
+                job.handle = None
+        for handle in list(self._open_handles):
+            try:
+                handle.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._open_handles.clear()
+        return closed
 
     def listing(self) -> list[dict]:
         out = []

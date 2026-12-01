@@ -417,6 +417,13 @@ class AgentLoop:
             return self.memory.doc.stats().get("tokens", 0) if visible else 0
         return 0
 
+    def close(self) -> int:
+        """卡 11：收尾。杀掉存活的后台 job 并等待它们退出。"""
+        jobs = (self.pipeline.context.extra or {}).get("jobs")
+        if jobs is None:
+            return 0
+        return jobs.close()
+
     def _abort(
         self,
         turn_id: str,

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import tempfile
 import time
@@ -62,6 +63,104 @@ def _latest_session(workspace: Path) -> str | None:
         if best is None or mtime > best[0]:
             best = (mtime, directory.name)
     return best[1] if best else None
+
+
+def _trace_file(workspace: Path, session_id: str | None) -> Path | None:
+    """卡 12：找到某次会话的 trace 文件（优先 sessions/<id>/traces）。"""
+    sessions_root = workspace / ".mini-harness" / "sessions"
+    if session_id:
+        directory = sessions_root / session_id
+    else:
+        latest = _latest_session(workspace)
+        directory = sessions_root / latest if latest else None
+    if directory is not None:
+        traces = sorted((directory / "traces").glob("*.jsonl"))
+        if traces:
+            return traces[-1]
+    legacy = sorted((workspace / ".mini-harness" / "traces").glob("*.jsonl"))
+    return legacy[-1] if legacy else None
+
+
+def _render_trace(path: Path, turn_filter: str | None) -> None:
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+
+    steps = [row for row in rows if row.get("kind") == "step"]
+    if turn_filter:
+        steps = [row for row in steps if str(row.get("turn")) == turn_filter]
+    if not steps:
+        print("没有可渲染的 step 记录")
+        return
+
+    print(f"trace: {path}")
+    current_turn = None
+    for row in steps:
+        if row.get("turn") != current_turn:
+            current_turn = row.get("turn")
+            print(f"\nturn {current_turn}")
+        tools = row.get("tools") or []
+        tool_text = (
+            " · ".join(
+                f"{tool['name']} {tool['ms']}ms{'' if tool.get('ok', True) else ' ERR'}"
+                + (" cut" if tool.get("truncated") else "")
+                for tool in tools
+            )
+            if tools
+            else "-"
+        )
+        tokens = row.get("tokens") or {}
+        cache = row.get("cache") or {}
+        prompt = tokens.get("history_estimated", row.get("prompt_tokens_estimated", "?"))
+        approvals = row.get("approvals") or []
+        approval_text = ",".join(f"{a['tool']}:{a['outcome']}" for a in approvals) or "-"
+        compaction = row.get("compaction")
+        compaction_text = "-"
+        if compaction:
+            compaction_text = "summarized" if compaction.get("summarized") else (
+                compaction.get("error") or f"pruned {compaction.get('pruned', 0)}"
+            )
+        ttft = row.get("ttft_ms")
+        print(
+            f"  step {row.get('step'):<2} │ {tool_text:<34.34} │ "
+            f"prompt {prompt} (cached {cache.get('hit', 0)}) │ "
+            f"llm {row.get('llm_ms', 0)}ms │ ttft {ttft if ttft is not None else '-'}ms │ "
+            f"appr {approval_text} │ comp {compaction_text}"
+        )
+
+    summaries = [row for row in rows if row.get("kind") == "summary"]
+    if summaries:
+        last = summaries[-1]
+        print(
+            f"\nsummary: {last.get('steps')} steps · {last.get('reason')} · "
+            f"prompt {last.get('prompt_tokens', 0):,} · completion {last.get('completion_tokens', 0):,}"
+        )
+
+
+def _run_trace(workspace: Path, session_id: str | None, turn_filter: str | None, as_json: bool) -> int:
+    path = _trace_file(workspace, session_id)
+    if path is None:
+        print("没有 trace 文件", file=sys.stderr)
+        return 2
+    if as_json:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if turn_filter and row.get("kind") == "step" and str(row.get("turn")) != turn_filter:
+                    continue
+                print(json.dumps(row, ensure_ascii=False))
+        return 0
+    _render_trace(path, turn_filter)
+    return 0
 
 
 def _new_session_id() -> str:
@@ -153,9 +252,17 @@ def main(argv: list[str] | None = None) -> int:
     note_parser = sub.add_parser("note", help="把一句话写进 AGENTS.md 约定")
     note_parser.add_argument("text")
     sub.add_parser("smoke", help="离线自检（带断言）")
+    trace_parser = sub.add_parser("trace", help="渲染一次运行的时间线")
+    trace_parser.add_argument("--last", action="store_true")
+    trace_parser.add_argument("--session", default=None)
+    trace_parser.add_argument("--turn", default=None)
+    trace_parser.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
     workspace = Path(args.workspace).resolve()
+
+    if args.command == "trace":
+        return _run_trace(workspace, args.session, args.turn, args.json)
 
     if args.list_sessions:
         return _list_sessions(workspace)
@@ -198,11 +305,22 @@ def main(argv: list[str] | None = None) -> int:
     def _emit(piece: str) -> None:
         print(piece, end="", flush=True)
 
+    def _ask(question: str, options: list[str]) -> str | None:
+        print(f"\n[agent 提问] {question}")
+        if options:
+            print("  选项：" + " / ".join(options))
+        try:
+            answer = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        return answer or None
+
     agent = build_agent(
         config,
         llm=llm,
         session_id=session_id,
         on_text=_emit if config.stream else None,
+        asker=_ask,
         answerer=(
             CLIAnswerer(workspace=workspace, settings=settings) if not offline else None
         ),
@@ -225,6 +343,8 @@ def main(argv: list[str] | None = None) -> int:
         except LLMError as exc:
             print(f"模型调用失败：{exc}", file=sys.stderr)
             return 1
+        finally:
+            agent.close()
         return 0
 
     print("mini-harness 交互模式。# 开头写约定，/compact 手动压缩，/quit 退出。")
@@ -265,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
             print("\n已中断（会话已保存，可用 --continue 接着跑）", file=sys.stderr)
         except LLMError as exc:
             print(f"模型调用失败：{exc}", file=sys.stderr)
+    agent.close()
     return 0
 
 

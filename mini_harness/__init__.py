@@ -95,6 +95,7 @@ def build_agent(
     budgets: dict[str, int] | None = None,
     session_id: str | None = None,
     on_text=None,
+    asker=None,
 ) -> AgentLoop:
     """按依赖顺序组装一条可运行的 agent。
 
@@ -131,6 +132,7 @@ def build_agent(
         **(pipeline.context.extra or {}),
         "todo_sink": lambda items: log.append("todo_update", {"items": items}),
         "jobs": JobManager(state / "jobs"),
+        "asker": asker,
     }
 
     doc = DocStore(
