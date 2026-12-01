@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import re
+
+from . import boundary
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,11 +39,17 @@ class Rule:
 
 @dataclass
 class Settings:
+    last_refusal: dict | None = None
+
     path: Path = DEFAULT_PATH
     allow: list[Rule] = field(default_factory=list)
     deny: list[Rule] = field(default_factory=list)
     # 卡 23：单价（元/百万 token）——不配置就不算成本，别编数字
     pricing: dict | None = None
+    # 卡 21：执行边界。readonly / workspace / full（默认 workspace）
+    bash_policy: str = "workspace"
+    bash_allow: list[str] = field(default_factory=list)
+    bash_deny: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> "Settings":
@@ -57,6 +65,9 @@ class Settings:
             allow=[Rule(**item) for item in raw.get("allow", []) if _valid(item)],
             deny=[Rule(**item) for item in raw.get("deny", []) if _valid(item)],
             pricing=raw.get("pricing") if isinstance(raw.get("pricing"), dict) else None,
+            bash_policy=str(raw.get("bash_policy") or "workspace"),
+            bash_allow=[str(item) for item in raw.get("bash_allow", [])],
+            bash_deny=[str(item) for item in raw.get("bash_deny", [])],
         )
 
     def save(self) -> None:
@@ -75,6 +86,18 @@ class Settings:
 
     def decide(self, tool: str, subject: str) -> str | None:
         """返回 'deny' / 'allow' / None，顺序固定 deny 优先。"""
+        if tool in {"bash", "bash_bg"}:
+            reason, why = boundary.check_command(
+                subject,
+                policy=self.bash_policy,
+                allow=tuple(self.bash_allow),
+                deny=tuple(self.bash_deny),
+            )
+            if reason is not None:
+                self.last_refusal = {"reason": reason, "rule": why}
+                return "deny"
+            if why in {"allow-rule", "readonly-allow"}:
+                return "allow"
         for rule in self.deny:
             if rule.hits(tool, subject):
                 return "deny"

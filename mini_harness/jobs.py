@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .boundary import clean_env
 from .shell import Shell
 
 MAX_LOG_BYTES = 2 * 1024 * 1024
@@ -157,6 +158,7 @@ class JobManager:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
+            env=clean_env(),
             **popen_kwargs,
         )
         job = Job(

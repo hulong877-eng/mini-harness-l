@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .approval import Approval
+from .boundary import clean_env
 from .runtime import ToolCall
 from .shell import Shell, shell_hint
 
@@ -507,6 +508,35 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
+def _skill(args: dict[str, Any], ctx: ToolContext) -> str:
+    """卡 19：list 只给 name+description；load 交给本轮上下文（不进历史）。"""
+    index = (ctx.extra or {}).get("skills")
+    if index is None:
+        raise ToolError("skills are not available in this workspace")
+    action = str(args.get("action") or "list")
+    if action == "list":
+        skills = index.list()
+        if not skills:
+            return "no skills available"
+        return "\n".join(f"{item.name}: {item.description}" for item in skills)
+    if action != "load":
+        raise ToolError("action must be list or load")
+    name = str(args.get("name") or "")
+    if not name:
+        raise ToolError("name is required for load")
+    try:
+        body = index.load(name)
+    except KeyError:
+        available = ", ".join(item.name for item in index.list()) or "(none)"
+        raise ToolError(f"unknown skill {name!r}; available: {available}") from None
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    sink = (ctx.extra or {}).get("skill_sink")
+    if sink is not None:
+        sink(name, body)
+    return f"loaded skill {name} ({len(body)} chars); its content is now in context"
+
+
 def _ask_user(args: dict[str, Any], ctx: ToolContext) -> str:
     """卡 13：向人提问。没有交互通道时明确返回 unavailable，让模型自己继续。"""
     question = args.get("question")
@@ -616,6 +646,7 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
         cwd=str(ctx.workspace),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=clean_env(),  # 卡 21：子进程不该继承 *_KEY / *_TOKEN
         **popen_kwargs,
     )
     try:
@@ -902,6 +933,26 @@ def default_registry(shell: Shell | None = None) -> ToolRegistry:
             },
             risk="danger",
             handler=_bash_bg,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="skill",
+            description=(
+                "List or load reusable skill instructions. "
+                "action=list returns names and descriptions; action=load brings the body "
+                "into this turn's context (single skill, max 32KB)."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "load"]},
+                    "name": {"type": "string"},
+                },
+                "required": ["action"],
+            },
+            risk="read",
+            handler=_skill,
         )
     )
     registry.register(

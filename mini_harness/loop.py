@@ -22,7 +22,8 @@ from .approval import Approval
 from .compaction import Compactor
 from .guard import RepeatGuard
 from .log import LogStore, estimate_text_tokens
-from .memory import MemoryManager, RefTooLarge, expand_refs
+from .context import MentionTooLarge, render_attachments, resolve_mentions, write_snapshot
+from .memory import MemoryManager
 from .prompt import IDENTITY, SystemPrompt
 from .runtime import Config, LLM, LLMError, Tracer
 from .tools import ToolPipeline, ToolRegistry, render_todos
@@ -91,6 +92,8 @@ class AgentLoop:
         self.guard = guard or RepeatGuard()
         self.agent_key = agent_key
         self.on_text = on_text
+        self.skills = (pipeline.context.extra or {}).get("skills")
+        self._turn_skills = ""
         self.system_prompt = SystemPrompt(
             disabled=tuple(config.disabled_prompt_sections)
         )
@@ -118,16 +121,25 @@ class AgentLoop:
             # 易失臂：约定作为首条 user 消息进 history，因此压缩可以把它摘掉。
             self.log.append("user_message", {"text": doc_text, "source": "doc"})
             self._doc_logged = True
+        self._turn_attachments = ""
+        self._turn_skills = ""  # 卡 19：skill 正文只活一轮
         try:
-            expanded, refs = expand_refs(user_input, self.config.workspace)
-        except RefTooLarge as exc:
-            self.log.append("notice", {"text": str(exc), "kind": "ref_too_large"})
+            attachments = resolve_mentions(user_input, self.config.workspace)
+        except MentionTooLarge as exc:
+            self.log.append("notice", {"text": str(exc), "kind": "mention_too_large"})
             return TurnResult(
                 turn_id=turn_id, steps=0, reason="error", final_text=str(exc)
             )
-        payload = {"text": expanded, "source": "user"}
-        if refs:
-            payload["refs"] = refs
+
+        payload = {"text": user_input, "source": "user"}
+        if attachments:
+            # 卡 16：日志里只记快照信息，正文落盘；下一轮不会重新进上下文
+            snapshot = write_snapshot(
+                attachments, self.log.path.parent / "attachments" / f"{turn_id}.json"
+            )
+            payload["attachments"] = [item.as_log() for item in attachments]
+            payload["attachment_snapshot"] = str(snapshot)
+            self._turn_attachments = render_attachments(attachments)
         self.log.append("user_message", payload)
         # 用户插话改变上下文：跨用户消息的重复不算循环。
         self.guard.reset(self.agent_key)
@@ -167,10 +179,17 @@ class AgentLoop:
             # 卡 17：分区组装，时间与本轮耗时每步重新注入
             system = self.system_prompt.render(
                 rules=system_doc,
+                skills=self.skills.summary_line() if self.skills else "",
                 elapsed_s=time.perf_counter() - started,
             )
 
             messages = [{"role": "system", "content": system}, *self.log.derive_messages()]
+            # 卡 16：附件只挂在本轮，不写进日志派生历史
+            if self._turn_attachments:
+                messages.append({"role": "user", "content": self._turn_attachments})
+            # 卡 19：load 过的 skill 正文只在本轮后续步骤可见
+            if getattr(self, "_turn_skills", ""):
+                messages.append({"role": "user", "content": self._turn_skills})
             # 卡 5：把当前清单挂在历史末尾，模型每步都能看到最新状态
             current_todos = self.log.todos()
             if current_todos:

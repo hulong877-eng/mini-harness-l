@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-SECTION_ORDER = ("identity", "workspace_rules", "time", "tool_notes")
+SECTION_ORDER = ("identity", "workspace_rules", "skills", "time", "tool_notes")
 
 # 这份提示词会出现在每个请求的 system 里，保持短
 IDENTITY = (
@@ -40,6 +40,7 @@ class SystemPrompt:
         self,
         *,
         rules: str = "",
+        skills: str = "",
         now: datetime | None = None,
         elapsed_s: float | None = None,
     ) -> str:
@@ -47,6 +48,8 @@ class SystemPrompt:
         sections: list[tuple[str, str]] = [
             ("identity", self.identity),
             ("workspace_rules", rules),
+            # 卡 19：只放一行清单，正文靠 skill(load) 按需进上下文
+            ("skills", skills),
             ("time", self._time_section(now, elapsed_s)),
             ("tool_notes", self.tool_notes),
         ]

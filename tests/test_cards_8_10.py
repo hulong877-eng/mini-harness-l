@@ -12,7 +12,7 @@ from mini_harness import ToolCall
 from mini_harness.approval import Approval, AutoApprove
 from mini_harness.jobs import JobManager, pid_alive
 from mini_harness.log import LogStore
-from mini_harness.memory import RefTooLarge, expand_refs
+from mini_harness.context import MentionTooLarge, resolve_mentions
 from mini_harness.shell import detect_shell
 from mini_harness.tools import ToolPipeline, default_registry
 
@@ -79,30 +79,29 @@ class ReadBeforeEditTests(unittest.TestCase):
 
 class RefLimitTests(unittest.TestCase):
     def setUp(self) -> None:
-        # 子进程 cwd 指向这个目录，Windows 上会锁住它；清理失败不影响结论
-        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
         (self.dir / "src").mkdir()
 
     def test_single_file_over_64k_is_rejected(self):
         (self.dir / "src" / "big.py").write_text("x" * (65 * 1024), encoding="utf-8")
-        with self.assertRaises(RefTooLarge) as caught:
-            expand_refs("看 @src/big.py", self.dir)
+        with self.assertRaises(MentionTooLarge) as caught:
+            resolve_mentions("看 @src/big.py", self.dir)
         self.assertIn("src/big.py", caught.exception.files)
 
     def test_total_over_32k_is_rejected(self):
         (self.dir / "src" / "a.py").write_text("a" * (20 * 1024), encoding="utf-8")
         (self.dir / "src" / "b.py").write_text("b" * (20 * 1024), encoding="utf-8")
-        with self.assertRaises(RefTooLarge) as caught:
-            expand_refs("看 @src/a.py 和 @src/b.py", self.dir)
+        with self.assertRaises(MentionTooLarge) as caught:
+            resolve_mentions("看 @src/a.py 和 @src/b.py", self.dir)
         self.assertEqual(sorted(caught.exception.files), ["src/a.py", "src/b.py"])
 
     def test_under_limits_works(self):
         (self.dir / "src" / "a.py").write_text("print(1)\n", encoding="utf-8")
-        text, refs = expand_refs("看 @src/a.py", self.dir)
-        self.assertEqual(refs, ["src/a.py"])
-        self.assertIn("print(1)", text)
+        attachments = resolve_mentions("看 @src/a.py", self.dir)
+        self.assertEqual([item.path for item in attachments], ["src/a.py"])
+        self.assertIn("print(1)", attachments[0].text)
 
 
 class BackgroundJobTests(unittest.TestCase):

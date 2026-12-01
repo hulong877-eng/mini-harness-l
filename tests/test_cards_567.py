@@ -9,7 +9,8 @@ from pathlib import Path
 
 from mini_harness import Config, LLMResponse, LogStore, MockLLM, ToolCall, build_agent
 from mini_harness.approval import Approval, AutoApprove
-from mini_harness.memory import DocStore, expand_refs
+from mini_harness.context import resolve_mentions
+from mini_harness.memory import DocStore
 from mini_harness.shell import detect_shell
 from mini_harness.tools import ToolPipeline, default_registry, render_todos
 
@@ -123,36 +124,42 @@ class RefExpansionTests(unittest.TestCase):
         (self.dir / "src").mkdir()
         (self.dir / "src" / "a.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
 
-    def test_expand_injects_file_content(self):
-        text, refs = expand_refs("看一下 @src/a.py 这个文件", self.dir)
-        self.assertEqual(refs, ["src/a.py"])
-        self.assertIn("def hello", text)
-        self.assertIn("--- 引用 @src/a.py ---", text)
+    def test_resolve_returns_attachment_text(self):
+        attachments = resolve_mentions("看一下 @src/a.py 这个文件", self.dir)
+        self.assertEqual([item.path for item in attachments], ["src/a.py"])
+        self.assertIn("def hello", attachments[0].text)
+        self.assertEqual(len(attachments[0].sha256), 64)
 
-    def test_expand_rejects_escape(self):
-        text, refs = expand_refs("看 @../../etc/passwd", self.dir)
-        self.assertEqual(refs, [])
-        self.assertEqual(text, "看 @../../etc/passwd")
+    def test_escape_is_ignored(self):
+        self.assertEqual(resolve_mentions("看 @../../etc/passwd", self.dir), [])
 
-    def test_no_refs_returns_original(self):
-        text, refs = expand_refs("普通问题", self.dir)
-        self.assertEqual(refs, [])
-        self.assertEqual(text, "普通问题")
+    def test_no_mentions_returns_empty(self):
+        self.assertEqual(resolve_mentions("普通问题", self.dir), [])
 
-    def test_ref_injected_once_in_history(self):
-        """@引用展开后成为那条 user_message，下一轮历史里只有一份。"""
-        script = [LLMResponse(text="ok"), LLMResponse(text="ok2")]
-        llm = MockLLM(script)
+    def test_content_enters_this_turn_but_not_next(self):
+        """卡 16：@内容只进本轮 messages，下一轮的历史里不该有。"""
+        llm = MockLLM([LLMResponse(text="ok"), LLMResponse(text="ok2")])
         config = Config(workspace=self.dir, arm="L", max_steps=2)
         agent = build_agent(config, llm=llm, session_id="s-ref")
         agent.run_turn("读 @src/a.py")
         agent.run_turn("继续")
 
-        second_prompt = llm.calls[1]
-        occurrences = sum(
-            str(m.get("content")).count("def hello") for m in second_prompt
-        )
-        self.assertEqual(occurrences, 1, "引用内容在历史里应当只有一份")
+        first_prompt = "\n".join(str(m.get("content")) for m in llm.calls[0])
+        second_prompt = "\n".join(str(m.get("content")) for m in llm.calls[1])
+        self.assertIn("def hello", first_prompt, "本轮应当看到引用内容")
+        self.assertNotIn("def hello", second_prompt, "下一轮不该重复注入")
+
+        # 但日志里有附件快照，能重建
+        user_events = [
+            e for e in agent.log.read()
+            if e.type == "user_message" and e.payload.get("attachments")
+        ]
+        self.assertTrue(user_events)
+        self.assertEqual(user_events[0].payload["attachments"][0]["path"], "src/a.py")
+        snapshot = Path(user_events[0].payload["attachment_snapshot"])
+        self.assertTrue(snapshot.is_file())
+        self.assertIn("def hello", snapshot.read_text(encoding="utf-8"))
+        agent.close()
 
 
 class TraceTests(unittest.TestCase):

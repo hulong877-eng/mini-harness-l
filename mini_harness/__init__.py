@@ -36,6 +36,7 @@ from .runtime import (
     ToolCall,
 )
 from .jobs import JobManager
+from .skills import SkillIndex
 from .shell import detect_shell
 from .tools import (
     ToolError,
@@ -128,12 +129,17 @@ def build_agent(
     )
 
     # 卡 5：todo 工具把清单写进事件日志（不是内存），所以崩溃后能重建
+    agent_ref: list = [None]
     pipeline.context.extra = {
         **(pipeline.context.extra or {}),
         "todo_sink": lambda items: log.append("todo_update", {"items": items}),
         "jobs": JobManager(state / "jobs"),
         "asker": asker,
         "tool_timeout_s": config.tool_timeout_s,
+        "skills": SkillIndex(config.workspace / "skills"),
+        "skill_sink": lambda name, body: setattr(
+            agent_ref[0], "_turn_skills", f"--- skill: {name} ---\n{body}"
+        ),
     }
 
     doc = DocStore(
@@ -153,7 +159,7 @@ def build_agent(
     # 评审 B10：restart_after 必须真的接上，设计 M7.1 要求 ["bash"]。
     guard = RepeatGuard(restart_after=("bash",))
 
-    return AgentLoop(
+    loop = AgentLoop(
         config=config,
         log=log,
         llm=model,
@@ -166,3 +172,5 @@ def build_agent(
         guard=guard,
         on_text=on_text,
     )
+    agent_ref[0] = loop
+    return loop
