@@ -68,23 +68,27 @@ class ToolTests(unittest.TestCase):
 
     def test_edit_zero_match(self):
         (self.dir / "a.py").write_text("print(1)\n", encoding="utf-8")
+        self._run("read", {"path": "a.py"})
         result = self._run("edit", {"path": "a.py", "old_string": "print(9)", "new_string": "print(2)"})
         self.assertTrue(result.is_error)
         self.assertIn("not found", result.content)
 
     def test_edit_multiple_matches_requires_replace_all(self):
         (self.dir / "a.py").write_text("x = 1\nx = 1\n", encoding="utf-8")
+        self._run("read", {"path": "a.py"})
         result = self._run("edit", {"path": "a.py", "old_string": "x = 1", "new_string": "x = 2"})
         self.assertTrue(result.is_error)
         self.assertIn("2 times", result.content)
 
     def test_edit_identical_strings_rejected(self):
         (self.dir / "a.py").write_text("x = 1\n", encoding="utf-8")
+        self._run("read", {"path": "a.py"})
         result = self._run("edit", {"path": "a.py", "old_string": "x = 1", "new_string": "x = 1"})
         self.assertTrue(result.is_error)
 
     def test_edit_success(self):
         (self.dir / "a.py").write_text("x = 1\n", encoding="utf-8")
+        self._run("read", {"path": "a.py"})
         result = self._run("edit", {"path": "a.py", "old_string": "x = 1", "new_string": "x = 2"})
         self.assertFalse(result.is_error)
         self.assertEqual((self.dir / "a.py").read_text(encoding="utf-8"), "x = 2\n")

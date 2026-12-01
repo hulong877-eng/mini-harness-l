@@ -22,7 +22,7 @@ from .approval import Approval
 from .compaction import Compactor
 from .guard import RepeatGuard
 from .log import LogStore, estimate_text_tokens
-from .memory import MemoryManager, expand_refs
+from .memory import MemoryManager, RefTooLarge, expand_refs
 from .runtime import Config, LLM, LLMError, Tracer
 from .tools import ToolPipeline, ToolRegistry, render_todos
 
@@ -118,7 +118,13 @@ class AgentLoop:
             # 易失臂：约定作为首条 user 消息进 history，因此压缩可以把它摘掉。
             self.log.append("user_message", {"text": doc_text, "source": "doc"})
             self._doc_logged = True
-        expanded, refs = expand_refs(user_input, self.config.workspace)
+        try:
+            expanded, refs = expand_refs(user_input, self.config.workspace)
+        except RefTooLarge as exc:
+            self.log.append("notice", {"text": str(exc), "kind": "ref_too_large"})
+            return TurnResult(
+                turn_id=turn_id, steps=0, reason="error", final_text=str(exc)
+            )
         payload = {"text": expanded, "source": "user"}
         if refs:
             payload["refs"] = refs

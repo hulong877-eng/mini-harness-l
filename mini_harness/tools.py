@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import hashlib
 import os
 import re
 import signal
@@ -52,6 +53,34 @@ def render_todos(items: list[dict[str, Any]]) -> str:
 
 
 SENSITIVE_PATTERNS = (".env", "*.pem", "*.key", ".ssh/**", "**/.ssh/**", "id_rsa", "id_ed25519")
+
+
+def fingerprint(path: Path) -> dict[str, Any]:
+    """mtime + size + sha256：三个一起才能可靠判断"读完之后被外部改过"。"""
+    stat = path.stat()
+    return {
+        "mtime_ns": stat.st_mtime_ns,
+        "size": stat.st_size,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def require_fresh_read(ctx: ToolContext, path: Path, relative: str) -> None:
+    """卡 8：write/edit 前必须"读过且没变"。"""
+    if not path.exists():
+        return
+    receipts = (ctx.extra or {}).get("read_receipts") or {}
+    recorded = receipts.get(relative)
+    if recorded is None:
+        raise ToolError(
+            f"refusing to modify {relative}: read it first "
+            "(the file exists and this session never read it)"
+        )
+    if fingerprint(path) != recorded:
+        raise ToolError(
+            f"refusing to modify {relative}: it changed on disk since it was read "
+            "(mtime/size/sha256 differ); read it again before editing"
+        )
 
 
 def is_sensitive(relative: str) -> bool:
@@ -195,7 +224,7 @@ class ToolPipeline:
         self.shell = shell if shell is not None else getattr(registry, "shell", None)
         self.context = ToolContext(
             workspace=Path(workspace).resolve(),
-            extra={"shell": self.shell} if self.shell is not None else None,
+            extra={"shell": self.shell} if self.shell is not None else {},
         )
         self.budgets = {**DEFAULT_BUDGETS, **(budgets or {})}
         self.log: Any = None  # 由 loop 注入，用于把 trace 落盘
@@ -320,6 +349,8 @@ def _read(args: dict[str, Any], ctx: ToolContext) -> str:
     window = lines[offset - 1 : offset - 1 + limit]
     if not window:
         raise ToolError(f"offset {offset} beyond end of file ({len(lines)} lines)")
+    relative = str(args.get("path") or "")
+    ctx.extra.setdefault("read_receipts", {})[relative] = fingerprint(path)
     body = "\n".join(f"{offset + i:6}\u2192{line}" for i, line in enumerate(window))
     remaining = len(lines) - (offset - 1 + len(window))
     if remaining > 0:
@@ -336,6 +367,7 @@ def _write(args: dict[str, Any], ctx: ToolContext) -> str:
         head = path.read_bytes()[:1024]
         if b"\x00" in head:
             raise ToolError("refuse to overwrite a >1MB binary file")
+    require_fresh_read(ctx, path, str(args.get("path") or ""))
     path.parent.mkdir(parents=True, exist_ok=True)
     # 写 bytes：绕开文本模式在 Windows 上把 \n 翻译成 \r\n。
     path.write_bytes(content.encode("utf-8"))
@@ -354,6 +386,7 @@ def _edit(args: dict[str, Any], ctx: ToolContext) -> str:
     if not path.is_file():
         raise ToolError(f"file not found: {args.get('path')}")
 
+    require_fresh_read(ctx, path, str(args.get("path") or ""))
     raw = path.read_bytes()
     had_bom = raw.startswith(b"\xef\xbb\xbf")
     text = raw.decode("utf-8-sig", errors="replace")
@@ -469,6 +502,62 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             )
     except (ProcessLookupError, OSError):
         proc.kill()
+
+
+def _jobs(ctx: ToolContext):
+    manager = (ctx.extra or {}).get("jobs")
+    if manager is None:
+        raise ToolError("background jobs are not available in this workspace")
+    return manager
+
+
+def _bash_bg(args: dict[str, Any], ctx: ToolContext) -> str:
+    command = args.get("command")
+    if not isinstance(command, str) or not command.strip():
+        raise ToolError("command must be a non-empty string")
+    shell = ctx.shell
+    if shell is None:
+        raise ToolError("no shell configured for this workspace")
+    hint = shell_hint(shell, command)
+    if hint is not None:
+        raise ToolError(hint)
+    job = _jobs(ctx).start(shell, command, ctx.workspace)
+    return f"started {job.id} pid={job.pid} log=jobs/{job.log_path.name}"
+
+
+def _job_output(args: dict[str, Any], ctx: ToolContext) -> str:
+    job_id = str(args.get("job_id") or "")
+    if not job_id:
+        raise ToolError("job_id is required")
+    offset = int(args.get("offset", 0) or 0)
+    result = _jobs(ctx).output(job_id, offset)
+    if not result.get("ok"):
+        raise ToolError(result.get("error", "job not found"))
+    header = f"[{result['status']}] next_offset={result['next_offset']}"
+    if result.get("truncated"):
+        header += " (truncated to last 2MB)"
+    text = result.get("text") or ""
+    return header + ("\n" + text if text else "\n(no new output)")
+
+
+def _job_list(args: dict[str, Any], ctx: ToolContext) -> str:
+    rows = _jobs(ctx).listing()
+    if not rows:
+        return "no background jobs"
+    return "\n".join(
+        f"{row['id']}  {row['status']:14s} pid={row['pid']:<7d} {row['elapsed_s']:6.1f}s  {row['command']}"
+        for row in rows
+    )
+
+
+def _job_kill(args: dict[str, Any], ctx: ToolContext) -> str:
+    job_id = str(args.get("job_id") or "")
+    if not job_id:
+        raise ToolError("job_id is required")
+    ok, detail = _jobs(ctx).kill(job_id)
+    if not ok:
+        raise ToolError(f"could not kill {detail}")
+    return detail
 
 
 def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -766,6 +855,60 @@ def default_registry(shell: Shell | None = None) -> ToolRegistry:
             },
             risk="read",
             handler=_grep,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="bash_bg",
+            description=(
+                f"Run a command through {shell_name} in the background and return a job id. "
+                "Use job_output to read incremental output, job_kill to stop it."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            },
+            risk="danger",
+            handler=_bash_bg,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="job_output",
+            description="Read new output from a background job. Pass the previous next_offset.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string"},
+                    "offset": {"type": "integer", "default": 0},
+                },
+                "required": ["job_id"],
+            },
+            risk="read",
+            handler=_job_output,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="job_list",
+            description="List background jobs with status, pid and elapsed time.",
+            parameters={"type": "object", "properties": {}, "required": []},
+            risk="read",
+            handler=_job_list,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="job_kill",
+            description="Kill a background job and its child processes.",
+            parameters={
+                "type": "object",
+                "properties": {"job_id": {"type": "string"}},
+                "required": ["job_id"],
+            },
+            risk="danger",
+            handler=_job_kill,
         )
     )
     registry.register(

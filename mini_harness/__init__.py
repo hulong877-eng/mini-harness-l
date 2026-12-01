@@ -35,6 +35,7 @@ from .runtime import (
     Tracer,
     ToolCall,
 )
+from .jobs import JobManager
 from .shell import detect_shell
 from .tools import (
     ToolError,
@@ -126,8 +127,11 @@ def build_agent(
     )
 
     # 卡 5：todo 工具把清单写进事件日志（不是内存），所以崩溃后能重建
-    pipeline.context.extra = {**(pipeline.context.extra or {}),
-                              "todo_sink": lambda items: log.append("todo_update", {"items": items})}
+    pipeline.context.extra = {
+        **(pipeline.context.extra or {}),
+        "todo_sink": lambda items: log.append("todo_update", {"items": items}),
+        "jobs": JobManager(state / "jobs"),
+    }
 
     doc = DocStore(
         workspace=workspace,

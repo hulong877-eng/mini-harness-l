@@ -397,6 +397,7 @@ class EolTests(unittest.TestCase):
     def test_edit_preserves_lf(self):
         path = self.dir / "a.py"
         path.write_bytes(b"x = 1\ny = 2\n")
+        self._run("read", {"path": "a.py"})
         result = self._run("edit", {"path": "a.py", "old_string": "x = 1", "new_string": "x = 9"})
         self.assertFalse(result.is_error, result.content)
         self.assertEqual(path.read_bytes(), b"x = 9\ny = 2\n")
@@ -404,6 +405,7 @@ class EolTests(unittest.TestCase):
     def test_edit_preserves_crlf(self):
         path = self.dir / "b.py"
         path.write_bytes(b"x = 1\r\ny = 2\r\n")
+        self._run("read", {"path": "b.py"})
         result = self._run("edit", {"path": "b.py", "old_string": "x = 1", "new_string": "x = 9"})
         self.assertFalse(result.is_error, result.content)
         self.assertEqual(path.read_bytes(), b"x = 9\r\ny = 2\r\n")
@@ -416,6 +418,7 @@ class EolTests(unittest.TestCase):
     def test_edit_keeps_bom(self):
         path = self.dir / "d.py"
         path.write_bytes(b"\xef\xbb\xbfx = 1\ny = 2\n")
+        self._run("read", {"path": "d.py"})
         result = self._run("edit", {"path": "d.py", "old_string": "x = 1", "new_string": "x = 9"})
         self.assertFalse(result.is_error, result.content)
         self.assertTrue(path.read_bytes().startswith(b"\xef\xbb\xbf"))

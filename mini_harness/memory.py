@@ -132,35 +132,64 @@ class DocStore:
 
 
 _REF_PATTERN = re.compile(r"@([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)")
-REF_MAX_BYTES = 32_000
+REF_MAX_FILE_BYTES = 64 * 1024   # 卡 9：单文件上限
+REF_MAX_TOTAL_BYTES = 32 * 1024  # 卡 9：总注入上限
 REF_MAX_COUNT = 5
 
 
-def expand_refs(text: str, workspace: Path, max_bytes: int = REF_MAX_BYTES) -> tuple[str, list[str]]:
+class RefTooLarge(ValueError):
+    """@引用超出上限。带上文件名，让调用方能直接告诉用户改哪个。"""
+
+    def __init__(self, message: str, files: list[str]) -> None:
+        super().__init__(message)
+        self.files = files
+
+
+def expand_refs(text: str, workspace: Path) -> tuple[str, list[str]]:
     """卡 6：把消息里的 @path 展开成附加上下文。
 
     只在这一轮展开一次：展开后的文本会作为那条 user_message 存进日志，
     下一轮不会再次注入（历史里本来就有）。
     """
     root = Path(workspace).resolve()
-    used: list[str] = []
-    blocks: list[str] = []
+    candidates: list[tuple[str, Path, int]] = []
+    seen: set[str] = set()
     for match in _REF_PATTERN.finditer(text or ""):
-        if len(used) >= REF_MAX_COUNT:
+        if len(candidates) >= REF_MAX_COUNT:
             break
         relative = match.group(1)
+        if relative in seen:
+            continue
         candidate = (root / relative).resolve()
         try:
             candidate.relative_to(root)
         except ValueError:
             continue
-        if not candidate.is_file() or relative in used:
+        if not candidate.is_file():
             continue
-        raw = candidate.read_bytes()[:max_bytes]
-        body = raw.decode("utf-8-sig", errors="replace")
-        note = "" if len(raw) < max_bytes else f"\n... (truncated at {max_bytes} bytes)"
-        blocks.append(f"--- 引用 @{relative} ---\n```\n{body}{note}\n```")
-        used.append(relative)
+        seen.add(relative)
+        candidates.append((relative, candidate, candidate.stat().st_size))
+
+    # 卡 9：先校验再注入，任何一条超限都整体失败并列出文件名
+    oversize = [rel for rel, _, size in candidates if size > REF_MAX_FILE_BYTES]
+    if oversize:
+        raise RefTooLarge(
+            f"@引用超过单文件上限 {REF_MAX_FILE_BYTES} 字节：{', '.join(oversize)}", oversize
+        )
+    total = sum(size for _, _, size in candidates)
+    if total > REF_MAX_TOTAL_BYTES:
+        names = [rel for rel, _, _ in candidates]
+        raise RefTooLarge(
+            f"@引用总量 {total} 字节超过上限 {REF_MAX_TOTAL_BYTES} 字节：{', '.join(names)}", names
+        )
+
+    blocks = [
+        f"--- 引用 @{relative} ---\n```\n"
+        + candidate.read_bytes().decode("utf-8-sig", errors="replace")
+        + "\n```"
+        for relative, candidate, _ in candidates
+    ]
+    used = [relative for relative, _, _ in candidates]
     if not blocks:
         return text, []
     return text + "\n\n" + "\n\n".join(blocks), used
