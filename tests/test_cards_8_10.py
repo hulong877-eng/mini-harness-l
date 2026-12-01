@@ -27,7 +27,8 @@ def make_pipeline(workspace: Path) -> ToolPipeline:
 
 class ReadBeforeEditTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        # 子进程 cwd 指向这个目录，Windows 上会锁住它；清理失败不影响结论
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
         self.pipeline = make_pipeline(self.dir)
@@ -78,7 +79,8 @@ class ReadBeforeEditTests(unittest.TestCase):
 
 class RefLimitTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        # 子进程 cwd 指向这个目录，Windows 上会锁住它；清理失败不影响结论
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
         (self.dir / "src").mkdir()
@@ -105,7 +107,8 @@ class RefLimitTests(unittest.TestCase):
 
 class BackgroundJobTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        # 子进程 cwd 指向这个目录，Windows 上会锁住它；清理失败不影响结论
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
         self.pipeline = make_pipeline(self.dir)
@@ -114,7 +117,12 @@ class BackgroundJobTests(unittest.TestCase):
         return self.pipeline.execute_batch([ToolCall("c1", name, arguments)])[0]
 
     def _python(self, code: str) -> str:
-        return f'"{sys.executable}" -c "{code}"'
+        """按当前 shell 构造命令：PowerShell 调外部程序要 `&` 前缀，否则 -c 会被当参数。"""
+        shell = detect_shell()
+        exe = sys.executable
+        if shell.name in {"powershell", "pwsh"}:
+            return f'& "{exe}" -c "{code}"'
+        return f'"{exe}" -c "{code}"'
 
     def test_bg_returns_immediately(self):
         command = self._python("import time; time.sleep(5)")

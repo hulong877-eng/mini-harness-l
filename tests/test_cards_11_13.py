@@ -18,7 +18,8 @@ from mini_harness.shell import detect_shell
 
 class AskUserTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        # 子进程 cwd 指向这个目录，Windows 上会锁住它；清理失败不影响结论
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
 
@@ -65,15 +66,26 @@ class AskUserTests(unittest.TestCase):
         agent.close()
 
 
+def _sleep_command(seconds: int = 30) -> str:
+    """按当前 shell 构造 sleep 命令（PowerShell 需要 & 前缀）。"""
+    shell = detect_shell()
+    exe = sys.executable
+    code = f"import time; time.sleep({seconds})"
+    if shell.name in {"powershell", "pwsh"}:
+        return f'& "{exe}" -c "{code}"'
+    return f'"{exe}" -c "{code}"'
+
+
 class JobLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        # 子进程 cwd 指向这个目录，Windows 上会锁住它；清理失败不影响结论
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
 
     def test_close_kills_live_jobs(self):
         manager = JobManager(self.dir / "jobs")
-        command = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+        command = _sleep_command()
         job = manager.start(detect_shell(), command, self.dir)
         self.assertTrue(pid_alive(job.pid))
 
@@ -85,7 +97,7 @@ class JobLifecycleTests(unittest.TestCase):
         config = Config(workspace=self.dir, arm="L", max_steps=2)
         agent = build_agent(config, llm=MockLLM([]), session_id="s-close")
         manager = agent.pipeline.context.extra["jobs"]
-        command = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+        command = _sleep_command()
         job = manager.start(detect_shell(), command, self.dir)
         self.assertTrue(pid_alive(job.pid))
 
@@ -102,7 +114,8 @@ class JobLifecycleTests(unittest.TestCase):
 
 class TraceViewTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        # 子进程 cwd 指向这个目录，Windows 上会锁住它；清理失败不影响结论
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
         (self.dir / "a.py").write_text("x = 1\n", encoding="utf-8")

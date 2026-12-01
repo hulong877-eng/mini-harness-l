@@ -98,8 +98,8 @@ class DocHierarchyTests(unittest.TestCase):
     def test_chain_is_far_to_near(self):
         store = DocStore(workspace=self.sub, home_notes=self.root / "none.md", include_home_notes=False)
         chain = store.agents_chain()
-        self.assertEqual(chain[-1], self.sub / "AGENTS.md", "最近的应当在最后")
-        self.assertIn(self.root / "AGENTS.md", chain)
+        self.assertEqual(chain[-1].resolve(), (self.sub / "AGENTS.md").resolve(), "最近的应当在最后")
+        self.assertIn((self.root / "AGENTS.md").resolve(), [path.resolve() for path in chain])
 
     def test_load_contains_both_with_child_last(self):
         store = DocStore(workspace=self.sub, home_notes=self.root / "none.md", include_home_notes=False)
@@ -107,8 +107,8 @@ class DocHierarchyTests(unittest.TestCase):
         parent_at = text.index("父级约定")
         child_at = text.index("子级约定")
         self.assertLess(parent_at, child_at, "子目录的约定应当在后（覆盖前者）")
-        self.assertIn(str(self.root / "AGENTS.md"), text, "应当标注来源路径")
-        self.assertIn(str(self.sub / "AGENTS.md"), text)
+        self.assertIn(str((self.root / "AGENTS.md").resolve()), text, "应当标注来源路径")
+        self.assertIn(str((self.sub / "AGENTS.md").resolve()), text)
 
     def test_single_doc_has_no_merge_banner(self):
         store = DocStore(workspace=self.root, home_notes=self.root / "none.md", include_home_notes=False)

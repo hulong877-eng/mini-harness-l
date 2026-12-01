@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,6 +34,7 @@ class Job:
     # 卡 11：记录父进程这份句柄。Popen 之后立刻交给子进程继承并关闭，
     # 但字段保留，close() 时可以做幂等收尾（避免重复关闭报错）。
     handle: object | None = None
+    thread: threading.Thread | None = None
     killed: bool = False
     exit_code: int | None = None
     extra: dict = field(default_factory=dict)
@@ -88,7 +90,6 @@ class JobManager:
         self.jobs_dir = Path(jobs_dir)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, Job] = {}
-        self._open_handles: set = set()
         self._counter = 0
 
     # ---------- 生命周期 ----------
@@ -97,28 +98,22 @@ class JobManager:
         self._counter += 1
         job_id = f"job-{int(time.time())}-{self._counter}"
         log_path = self.jobs_dir / f"{job_id}.log"
-        handle = open(log_path, "ab")
-        self._open_handles.add(handle)
         popen_kwargs: dict = {}
         if os.name == "posix":
             popen_kwargs["start_new_session"] = True
         else:
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-        try:
-            proc = subprocess.Popen(
-                shell.wrap(command),
-                cwd=str(workspace),
-                stdout=handle,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                **popen_kwargs,
-            )
-        finally:
-            # 子进程已经继承了句柄；父进程这份必须立刻关掉，
-            # 否则 Windows 上临时目录清理会报 PermissionError (WinError 32)。
-            handle.close()
-            self._open_handles.discard(handle)
-
+        # 关键：不把文件句柄交给子进程，而是接管道、由父进程的泵线程落盘。
+        # 交给子进程的话，kill 之后它（或它的孙进程）仍持有文件，
+        # Windows 上临时目录清理必然报 WinError 32。
+        proc = subprocess.Popen(
+            shell.wrap(command),
+            cwd=str(workspace),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            **popen_kwargs,
+        )
         job = Job(
             id=job_id,
             pid=proc.pid,
@@ -126,10 +121,40 @@ class JobManager:
             log_path=log_path,
             started_at=time.time(),
             proc=proc,
-            handle=None,
+            handle=proc.stdout,
         )
+        job.thread = threading.Thread(
+            target=self._pump, args=(job,), name=f"job-pump-{job_id}", daemon=True
+        )
+        job.thread.start()
         self._jobs[job_id] = job
         return job
+
+    def _pump(self, job: Job) -> None:
+        """把子进程输出泵进日志文件，超过 2MB 后继续排空但不再写。"""
+        stream = job.handle
+        written = 0
+        try:
+            while True:
+                # read1 有多少返回多少；read(n) 会等满 n 字节，增量输出就废了
+                chunk = stream.read1(4096) if stream is not None else b""
+                if not chunk:
+                    break
+                if written >= MAX_LOG_BYTES:
+                    continue  # 排空管道，避免子进程阻塞
+                piece = chunk[: MAX_LOG_BYTES - written]
+                with job.log_path.open("ab") as handle:
+                    handle.write(piece)
+                written += len(piece)
+        except (ValueError, OSError):
+            pass
+        finally:
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+            job.handle = None
 
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
@@ -206,18 +231,8 @@ class JobManager:
                     pass
                 job.killed = True
                 closed += 1
-            if job.handle is not None:
-                try:
-                    job.handle.close()
-                except Exception:  # noqa: BLE001 —— 收尾失败不该盖住主流程
-                    pass
-                job.handle = None
-        for handle in list(self._open_handles):
-            try:
-                handle.close()
-            except Exception:  # noqa: BLE001
-                pass
-        self._open_handles.clear()
+            if job.thread is not None:
+                job.thread.join(timeout=KILL_WAIT_S)
         return closed
 
     def listing(self) -> list[dict]:
