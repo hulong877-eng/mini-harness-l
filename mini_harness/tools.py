@@ -303,12 +303,15 @@ class ToolPipeline:
 def safe_path(workspace: Path, raw: str) -> Path:
     if not isinstance(raw, str) or not raw:
         raise ToolError("path must be a non-empty string")
-    candidate = (workspace / raw).resolve()
+    # 根目录也必须 resolve：Windows 上临时目录可能是 8.3 短名（RUNNER~1），
+    # 而子路径 resolve 后是长名（runneradmin），直接 relative_to 会失败。
+    root = Path(workspace).resolve()
+    candidate = (root / raw).resolve()
     try:
-        relative = candidate.relative_to(workspace)
+        relative = candidate.relative_to(root)
     except ValueError as exc:
         raise ToolError(
-            f"path escapes workspace: {raw!r}; allowed root is {workspace}"
+            f"path escapes workspace: {raw!r}; allowed root is {root}"
         ) from exc
     # R3：状态目录是审计证据，被测者不能写。这里硬拒绝，不看审批策略。
     if relative.parts and relative.parts[0] == ".mini-harness":

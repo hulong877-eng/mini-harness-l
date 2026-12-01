@@ -142,17 +142,24 @@ class JobManager:
             return True, f"{job_id} already {job.status()}"
         if job.proc is not None:
             _kill_tree(job.proc)
+            # 必须 reap：不 wait 的话子进程会变僵尸，os.kill(pid, 0) 对僵尸仍返回成功，
+            # 于是"杀掉了"会被误判成"还活着"（CI 上就是这么挂的）。
+            try:
+                job.proc.wait(timeout=KILL_WAIT_S)
+            except subprocess.TimeoutExpired:
+                pass
+            alive = job.proc.poll() is None
         else:
             try:
                 os.kill(job.pid, signal.SIGKILL)
             except OSError:
                 pass
+            deadline = time.time() + KILL_WAIT_S
+            while time.time() < deadline and pid_alive(job.pid):
+                time.sleep(0.05)
+            alive = pid_alive(job.pid)
         job.killed = True
-
-        deadline = time.time() + KILL_WAIT_S
-        while time.time() < deadline and pid_alive(job.pid):
-            time.sleep(0.05)
-        alive = pid_alive(job.pid)
+        job.exit_code = job.proc.returncode if job.proc is not None else None
         return (not alive), f"{job_id} pid={job.pid} alive={alive}"
 
     # ---------- 读取 ----------
