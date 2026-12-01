@@ -41,6 +41,16 @@ SKIP_DIRS = {
 }
 
 # 卡 1：命中这些模式时 read 也需要审批（凭据不该被"只读工具"顺手读走）
+TODO_STATUSES = ("pending", "doing", "done")
+
+
+def render_todos(items: list[dict[str, Any]]) -> str:
+    marks = {"pending": "[ ]", "doing": "[~]", "done": "[x]"}
+    lines = [f"{marks.get(item['status'], '[?]')} {item['text']}" for item in items]
+    done = sum(1 for item in items if item["status"] == "done")
+    return "\n".join(lines) + f"\n({done}/{len(items)} done)"
+
+
 SENSITIVE_PATTERNS = (".env", "*.pem", "*.key", ".ssh/**", "**/.ssh/**", "id_rsa", "id_ed25519")
 
 
@@ -512,6 +522,28 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
     return body
 
 
+def _todo(args: dict[str, Any], ctx: ToolContext) -> str:
+    raw = args.get("items")
+    if not isinstance(raw, list) or not raw:
+        raise ToolError("items must be a non-empty list of {text, status}")
+    items: list[dict[str, str]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ToolError("each item must be an object with text and status")
+        text_value = str(entry.get("text") or "").strip()
+        status = str(entry.get("status") or "").strip()
+        if not text_value:
+            raise ToolError("item text must be non-empty")
+        if status not in TODO_STATUSES:
+            raise ToolError(f"status must be one of {TODO_STATUSES}, got {status!r}")
+        items.append({"text": text_value, "status": status})
+    sink = (ctx.extra or {}).get("todo_sink")
+    if sink is None:
+        raise ToolError("todo is not available in this workspace")
+    sink(items)  # 写进事件日志，回放时能重建
+    return render_todos(items)
+
+
 def _ls(args: dict[str, Any], ctx: ToolContext) -> str:
     root = safe_path(ctx.workspace, args.get("path") or ".")
     ignore = set(args.get("ignore") or [".git", ".mini-harness", "__pycache__"])
@@ -612,6 +644,35 @@ def default_registry(shell: Shell | None = None) -> ToolRegistry:
             },
             risk="read",
             handler=_ls,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="todo",
+            description=(
+                "Replace the current task list. Pass every item each time. "
+                "status is pending | doing | done. Use it to plan multi-step work "
+                "and keep it updated as you go."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": {"type": "string"},
+                                "status": {"type": "string", "enum": list(TODO_STATUSES)},
+                            },
+                            "required": ["text", "status"],
+                        },
+                    }
+                },
+                "required": ["items"],
+            },
+            risk="read",
+            handler=_todo,
         )
     )
     registry.register(

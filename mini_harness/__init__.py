@@ -125,6 +125,10 @@ def build_agent(
         shell=shell,
     )
 
+    # 卡 5：todo 工具把清单写进事件日志（不是内存），所以崩溃后能重建
+    pipeline.context.extra = {**(pipeline.context.extra or {}),
+                              "todo_sink": lambda items: log.append("todo_update", {"items": items})}
+
     doc = DocStore(
         workspace=workspace,
         max_bytes=config.doc_max_bytes,

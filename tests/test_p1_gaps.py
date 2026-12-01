@@ -22,7 +22,7 @@ from mini_harness import (
     build_agent,
 )
 
-DOC_MARKER = "约定文件来源"
+DOC_MARKER = "约定来源"
 
 
 class _ScriptedLLM:

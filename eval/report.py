@@ -84,6 +84,27 @@ def _rate(records: list[dict], arm: str, metric: str, tasks: set[str] | None = N
     return statistics.fmean(values) if values else None
 
 
+def aggregate_tools(records: list[dict]) -> dict[str, dict]:
+    """卡 7：按工具聚合耗时。数据来自每条记录指向的 trace。"""
+    stats: dict[str, dict] = defaultdict(lambda: {"calls": 0, "total_ms": 0, "errors": 0})
+    for record in records:
+        trace_path = record.get("trace_path")
+        if not trace_path or not Path(trace_path).is_file():
+            continue
+        for line in Path(trace_path).read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            for tool in row.get("tools") or []:
+                entry = stats[tool.get("name", "?")]
+                entry["calls"] += 1
+                entry["total_ms"] += int(tool.get("ms") or 0)
+                if not tool.get("ok", True):
+                    entry["errors"] += 1
+    return dict(stats)
+
+
 def did(records: list[dict], tasks: set[str] | None, metric: str = "convention_ok") -> float | None:
     """(DpC − DvC) − (Dp − Dv)：分层在压缩下的净效应。"""
     rates = {arm: _rate(records, arm, metric, tasks) for arm in CONVENTION_GROUP}
@@ -184,6 +205,18 @@ def main(argv: list[str] | None = None) -> int:
         f"  配对样本：convention {len(convention_tasks)} 个任务 × "
         f"{max(1, len([r for r in records if r['arm'] == 'L']))} 次"
     )
+
+    print("\n表 4 · 工具耗时（来自 trace）")
+    tool_stats = aggregate_tools(records)
+    if not tool_stats:
+        print("  没有 trace 数据")
+    else:
+        print(f"  {'tool':12s} {'calls':>6s} {'total_ms':>9s} {'avg_ms':>8s} {'errors':>7s}")
+        for name, stat in sorted(tool_stats.items(), key=lambda kv: -kv[1]["total_ms"]):
+            print(
+                f"  {name:12s} {stat['calls']:6d} {stat['total_ms']:9d} "
+                f"{stat['total_ms'] / stat['calls']:8.1f} {stat['errors']:7d}"
+            )
 
     print(
         "\n口径：分子=通过次数，分母=该指标有效次数；配对比较；"

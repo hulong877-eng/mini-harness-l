@@ -251,6 +251,11 @@ def main(argv: list[str] | None = None) -> int:
             agent.log.append("notice", {"text": f"已记录约定：{text}", "kind": "note_saved"})
             print("已写入 AGENTS.md（下一轮生效）")
             continue
+        todos = agent.log.todos()
+        if todos:
+            from .tools import render_todos
+
+            print("清单：\n" + render_todos(todos))
         try:
             result = agent.run_turn(line)
             _print_turn(result)

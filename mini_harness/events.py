@@ -28,6 +28,7 @@ EVENT_TYPES: tuple[str, ...] = (
     "compaction_summary",
     "compaction_end",
     "notice",
+    "todo_update",
 )
 
 # 每种类型的必填键。键必须在，值可为 None。
@@ -48,6 +49,8 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     ),
     "compaction_end": ("error",),
     "notice": ("text", "kind"),
+    # 卡 5：清单写进事件日志，可回放；不是 item 级 diff，是一次完整快照
+    "todo_update": ("items",),
 }
 
 

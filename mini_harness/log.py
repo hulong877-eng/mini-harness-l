@@ -282,6 +282,14 @@ class LogStore:
     def estimate_tokens(self) -> int:
         return sum(block.tokens for block in self.derive_blocks())
 
+    def todos(self) -> list[dict[str, str]]:
+        """卡 5：从日志重建当前清单（最后一条 todo_update 就是当前状态）。"""
+        latest: list[dict[str, str]] = []
+        for event in self.events:
+            if event.type == "todo_update":
+                latest = [dict(item) for item in event.payload["items"]]
+        return latest
+
     def surface_seqs(self) -> list[int]:
         return [seq for block in self.derive_blocks() for seq in block.seqs]
 

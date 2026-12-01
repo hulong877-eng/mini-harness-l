@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+import re
 from pathlib import Path
 
 # 默认 16KB。参考 DSH 的 agent 指令预算（64KB），本项目取其 1/4：
@@ -46,14 +47,33 @@ class DocStore:
     def workspace_doc(self) -> Path:
         return self.workspace / "AGENTS.md"
 
+    def agents_chain(self) -> list[Path]:
+        """卡 6：从 cwd 向上收集 AGENTS.md，按"远 → 近"返回（近的在后，覆盖前面的）。
+
+        停在 home（如果它是祖先），否则最多向上 8 层，避免走到根目录捡到无关文件。
+        """
+        home = Path.home().resolve()
+        chain: list[Path] = []
+        current = self.workspace
+        for _ in range(8):
+            candidate = current / "AGENTS.md"
+            if candidate.is_file():
+                chain.append(candidate)
+            if current == home or current.parent == current:
+                break
+            current = current.parent
+        return list(reversed(chain))
+
     def load(self) -> str:
         from .log import estimate_text_tokens
 
         chunks: list[str] = []
         sources: list[str] = []
-        sources_to_read = [(self.workspace_doc, "workspace")]
+        sources_to_read: list[tuple[Path | None, str]] = []
         if self.include_home_notes:
             sources_to_read.append((self.home_notes, "user"))
+        # 远 → 近：home 笔记最远，cwd 的 AGENTS.md 最近，后者在后、冲突时胜出
+        sources_to_read.extend((path, "chain") for path in self.agents_chain())
         for path, label in sources_to_read:
             if path is None or not path.is_file():
                 continue
@@ -61,10 +81,15 @@ class DocStore:
             text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
             if not text:
                 continue
-            chunks.append(f"<!-- 约定文件来源：{label} ({path.name}) -->\n{text}")
-            sources.append(label)
+            chunks.append(f"<!-- 约定来源：{label} · {path} -->\n{text}")
+            sources.append(str(path))
 
         joined = "\n\n".join(chunks)
+        if len(chunks) > 1:
+            joined = (
+                "<!-- 下面是按\"远 → 近\"合并的约定；越靠后的来源越近，冲突时以它为准 -->\n"
+                + joined
+            )
         truncated = False
         encoded = joined.encode("utf-8")
         if len(encoded) > self.max_bytes:
@@ -104,6 +129,41 @@ class DocStore:
 
     def stats(self) -> dict:
         return dict(self.last_stats)
+
+
+_REF_PATTERN = re.compile(r"@([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)")
+REF_MAX_BYTES = 32_000
+REF_MAX_COUNT = 5
+
+
+def expand_refs(text: str, workspace: Path, max_bytes: int = REF_MAX_BYTES) -> tuple[str, list[str]]:
+    """卡 6：把消息里的 @path 展开成附加上下文。
+
+    只在这一轮展开一次：展开后的文本会作为那条 user_message 存进日志，
+    下一轮不会再次注入（历史里本来就有）。
+    """
+    root = Path(workspace).resolve()
+    used: list[str] = []
+    blocks: list[str] = []
+    for match in _REF_PATTERN.finditer(text or ""):
+        if len(used) >= REF_MAX_COUNT:
+            break
+        relative = match.group(1)
+        candidate = (root / relative).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            continue
+        if not candidate.is_file() or relative in used:
+            continue
+        raw = candidate.read_bytes()[:max_bytes]
+        body = raw.decode("utf-8-sig", errors="replace")
+        note = "" if len(raw) < max_bytes else f"\n... (truncated at {max_bytes} bytes)"
+        blocks.append(f"--- 引用 @{relative} ---\n```\n{body}{note}\n```")
+        used.append(relative)
+    if not blocks:
+        return text, []
+    return text + "\n\n" + "\n\n".join(blocks), used
 
 
 class MemoryManager:

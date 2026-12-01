@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -20,10 +21,10 @@ from typing import Any, Callable
 from .approval import Approval
 from .compaction import Compactor
 from .guard import RepeatGuard
-from .log import LogStore
-from .memory import MemoryManager
+from .log import LogStore, estimate_text_tokens
+from .memory import MemoryManager, expand_refs
 from .runtime import Config, LLM, LLMError, Tracer
-from .tools import ToolPipeline, ToolRegistry
+from .tools import ToolPipeline, ToolRegistry, render_todos
 
 DOC_SOURCE_MARKER = "约定文件来源"
 
@@ -117,7 +118,11 @@ class AgentLoop:
             # 易失臂：约定作为首条 user 消息进 history，因此压缩可以把它摘掉。
             self.log.append("user_message", {"text": doc_text, "source": "doc"})
             self._doc_logged = True
-        self.log.append("user_message", {"text": user_input, "source": "user"})
+        expanded, refs = expand_refs(user_input, self.config.workspace)
+        payload = {"text": expanded, "source": "user"}
+        if refs:
+            payload["refs"] = refs
+        self.log.append("user_message", payload)
         # 用户插话改变上下文：跨用户消息的重复不算循环。
         self.guard.reset(self.agent_key)
 
@@ -142,8 +147,15 @@ class AgentLoop:
             )
 
             messages = [{"role": "system", "content": system}, *self.log.derive_messages()]
+            # 卡 5：把当前清单挂在历史末尾，模型每步都能看到最新状态
+            current_todos = self.log.todos()
+            if current_todos:
+                messages.append(
+                    {"role": "user", "content": "当前任务清单：\n" + render_todos(current_todos)}
+                )
             tools = self.registry.schemas()
             recorded_prompt = self.log.estimate_tokens()
+            step_seq_mark = self.log.last_seq()
             request_started = time.perf_counter()
             first_chunk: list[float] = []
 
@@ -182,16 +194,27 @@ class AgentLoop:
             main_prompt_tokens += prompt_tokens
             main_completion_tokens += completion_tokens
             main_cached_tokens += _cached_tokens(response.usage)
+            llm_ms = int((time.perf_counter() - request_started) * 1000)
             ttft_ms = (
                 int((first_chunk[0] - request_started) * 1000) if first_chunk else None
-            )
-            self._trace_step(
-                turn_id, steps, recorded_prompt, response, compaction, doc_text, ttft_ms
             )
 
             if not response.tool_calls:
                 self.log.append(
                     "assistant_message", {"text": response.text, "tool_calls": []}
+                )
+                self._trace_step(
+                    turn_id=turn_id,
+                    step=steps,
+                    system=system,
+                    tools_schema=tools,
+                    recorded_prompt=recorded_prompt,
+                    response=response,
+                    compaction=compaction,
+                    ttft_ms=ttft_ms,
+                    llm_ms=llm_ms,
+                    tool_results=[],
+                    approvals=self._approvals_since(step_seq_mark),
                 )
                 return self._close(
                     turn_id, steps, "completed", response.text, compactions,
@@ -223,6 +246,20 @@ class AgentLoop:
                 )
             for result in results:
                 self.log.append("tool_result", result.as_payload())
+
+            self._trace_step(
+                turn_id=turn_id,
+                step=steps,
+                system=system,
+                tools_schema=tools,
+                recorded_prompt=recorded_prompt,
+                response=response,
+                compaction=compaction,
+                ttft_ms=ttft_ms,
+                llm_ms=llm_ms,
+                tool_results=results,
+                approvals=self._approvals_since(step_seq_mark),
+            )
 
             for call, result in zip(response.tool_calls, results):
                 reminder = self.guard.observe(
@@ -272,20 +309,43 @@ class AgentLoop:
         # P1-7：原样抛出，保留 status 与异常链，日志里 401 和 500 才不会长得一样。
         raise last_error if last_error else LLMError("unknown llm failure")
 
+    def _approvals_since(self, mark: int) -> list[dict[str, Any]]:
+        """本轮 step 之后发生的审批，带工具名（decided 事件本身不记 tool_name）。"""
+        asked: dict[str, str] = {
+            event.payload["request_id"]: event.payload["tool_name"]
+            for event in self.log.read()
+            if event.type == "approval_asked"
+        }
+        out: list[dict[str, Any]] = []
+        for event in self.log.read():
+            if event.type != "approval_decided" or event.seq <= mark:
+                continue
+            out.append(
+                {
+                    "tool": asked.get(event.payload["request_id"], "?"),
+                    "outcome": event.payload["outcome"],
+                    "decided_by": event.payload["decided_by"],
+                }
+            )
+        return out
+
     def _trace_step(
         self,
+        *,
         turn_id: str,
         step: int,
+        system: str,
+        tools_schema: list[dict],
         recorded_prompt: int,
         response: Any,
         compaction: dict[str, Any] | None,
-        doc_text: str,
-        ttft_ms: int | None = None,
+        ttft_ms: int | None,
+        llm_ms: int,
+        tool_results: list[Any],
+        approvals: list[dict[str, Any]],
     ) -> None:
         usage = getattr(response, "usage", {}) or {}
         doc_tokens_available = self.memory.doc.stats().get("tokens", 0)
-        # P1-1：不能拿 seq 判断"还在不在 surface"——锚点法会把 checkpoint 放在
-        # doc 的原 seq 上，seq 还在但内容已经被替换掉了。必须看内容。
         doc_still_visible = any(
             DOC_SOURCE_MARKER in str(message.get("content") or "")
             for message in self.log.derive_messages()
@@ -295,6 +355,11 @@ class AgentLoop:
             injected = doc_tokens_available
         elif self.config.doc_mode == "volatile" and doc_still_visible:
             injected = doc_tokens_available
+
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        cached = _cached_tokens(usage)
+        system_tokens = estimate_text_tokens(system)
+        tools_tokens = estimate_text_tokens(json.dumps(tools_schema, ensure_ascii=False))
 
         self.tracer.step(
             {
@@ -307,9 +372,28 @@ class AgentLoop:
                 "completion_tokens_api": usage.get("completion_tokens"),
                 "prompt_tokens_estimated": recorded_prompt,
                 "ttft_ms": ttft_ms,
-                # B13(m)：区分"真正注入的成本"和"如果有 doc 会是多少"
-                "doc_tokens_injected": injected,
-                "doc_tokens_available": doc_tokens_available,
+                "llm_ms": llm_ms,
+                # 卡 7：token 分区（估算，标注在字段名里）
+                "tokens": {
+                    "system_estimated": system_tokens,
+                    "doc_estimated": injected,
+                    "history_estimated": recorded_prompt,
+                    "tools_estimated": tools_tokens,
+                },
+                "cache": {
+                    "hit": cached,
+                    "miss": max(0, prompt_tokens - cached) if prompt_tokens else 0,
+                },
+                "tools": [
+                    {
+                        "name": result.name,
+                        "ms": result.duration_ms,
+                        "ok": not result.is_error,
+                        "truncated": result.truncated,
+                    }
+                    for result in tool_results
+                ],
+                "approvals": approvals,
                 "tool_calls": [call.name for call in response.tool_calls],
                 "compaction": compaction,
             }

@@ -11,7 +11,7 @@
 # 离线自检（一次性工作区，带 6 项断言，失败返回 1）
 python -m mini_harness smoke
 
-# 测试（94 个用例，含 8 条评测契约测试）
+# 测试（168 个用例，含评测契约、fuzz、四张卡的验收）
 python -m unittest discover -s tests -t .
 
 # 标定门禁（4 项；非 PASS 一律 exit 3，SKIP 不等于 PASS）
@@ -29,6 +29,28 @@ python -m eval.report
 ```
 
 ---
+
+## 工具与 CLI
+
+| 工具 | 说明 |
+|---|---|
+| `read` / `write` / `edit` / `grep` | 文件操作；`.env`、`*.pem`、`*.key`、`.ssh/**` 读取需要审批 |
+| `ls` / `glob` | 目录树与文件匹配；避免让模型去 shell 里拼 `ls -la` |
+| `bash` | 按当前 shell 的 argv 执行（不再 `shell=True`），超时杀整个进程组 |
+| `todo` | 任务清单，写进事件日志，崩溃后从日志重建 |
+
+```sh
+python -m mini_harness chat              # 新会话（流式输出 + 成本行）
+python -m mini_harness chat --list       # 历史会话
+python -m mini_harness chat --continue   # 接着最近一个
+python -m mini_harness chat --resume <id>
+```
+
+`AGENTS.md` 从 cwd 向上逐级合并（远 → 近，子目录覆盖父目录，system 标注来源路径）；
+消息里写 `@src/a.py` 会把文件内容作为附加上下文注入一次（32KB / 5 个上限）。
+
+审批规则持久在 `~/.mini-harness/settings.json`，顺序 `deny > allow > ask`；
+write/edit 的审批界面会显示 unified diff（超过 40 行截断）。
 
 ## 六个实验臂
 
