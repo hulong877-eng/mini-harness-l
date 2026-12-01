@@ -55,7 +55,9 @@ class StdioServer:
     def _send(self, payload: dict) -> None:
         if self.proc.stdin is None:
             raise McpError(f"{self.name}: stdin 已关闭")
-        self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        # 传输层保持纯 ASCII：子进程的 stdin 编码跟随系统区域设置，
+        # 直接写中文在 cp1252 的机器上会被吃掉甚至报错。
+        self.proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
         self.proc.stdin.flush()
 
     def request(self, method: str, params: dict | None = None, timeout: float = 20.0) -> dict:
@@ -140,6 +142,13 @@ class StdioServer:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait(timeout=2)
+        # 管道也要关，否则 Windows 上临时目录会删不掉
+        for stream in (self.proc.stdout, self.proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
 
 
 class McpManager:
