@@ -35,16 +35,29 @@ jobs:
       - name: LF / BOM hygiene
         shell: python
         run: |
-          import pathlib, sys
-          bad = []
-          for pattern in ("**/*.py", "**/*.json", "**/*.md", "**/*.toml"):
+          import pathlib, subprocess, sys
+
+          # 仓库里存的行尾必须是 LF：Windows 检出时工作树可以是 CRLF，
+          # 那是 checkout 的事，不是仓库的事。
+          listing = subprocess.run(
+              ["git", "ls-files", "--eol"], capture_output=True, text=True
+          ).stdout
+          bad = [
+              line for line in listing.splitlines() if line.startswith("i/crlf")
+          ]
+
+          bom = []
+          for pattern in ("**/*.py", "**/*.json", "**/*.md", "**/*.toml", "**/*.yml"):
               for path in pathlib.Path(".").glob(pattern):
-                  if "node_modules" in str(path) or ".git" in str(path):
+                  if ".git" in str(path):
                       continue
-                  raw = path.read_bytes()
-                  if b"\r\n" in raw:
-                      bad.append(f"CRLF: {path}")
-                  if raw.startswith(b"\xef\xbb\xbf"):
-                      bad.append(f"BOM: {path}")
-          print("\n".join(bad) if bad else "hygiene ok")
-          sys.exit(1 if bad else 0)
+                  if path.read_bytes().startswith(b"\xef\xbb\xbf"):
+                      bom.append(str(path))
+
+          for item in bad:
+              print("CRLF-in-index:", item)
+          for item in bom:
+              print("BOM:", item)
+          if not bad and not bom:
+              print("hygiene ok")
+          sys.exit(1 if (bad or bom) else 0)
