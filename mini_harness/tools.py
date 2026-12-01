@@ -508,6 +508,29 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
+def _task(args: dict[str, Any], ctx: ToolContext) -> str:
+    """卡 20：把一段任务丢给子 agent，只拿回最终文本。"""
+    description = args.get("description")
+    if not isinstance(description, str) or not description.strip():
+        raise ToolError("description must be a non-empty string")
+    factory = (ctx.extra or {}).get("subagent")
+    if factory is None:
+        raise ToolError("subagents are not available in this workspace")
+    max_steps = int(args.get("max_steps") or 12)
+    max_steps = max(1, min(max_steps, 40))
+
+    result = factory(description, max_steps)
+    sink = (ctx.extra or {}).get("subagent_sink")
+    if sink is not None:
+        sink(result)
+    if result.error:
+        raise ToolError(f"subagent {result.id} failed: {result.error}")
+    text = (result.text or "").strip() or "(subagent returned no text)"
+    if result.truncated:
+        text += f"\n[truncated: subagent hit its {max_steps}-step budget]"
+    return f"[subagent {result.id} · {result.steps} steps · {result.reason}]\n{text}"
+
+
 def _skill(args: dict[str, Any], ctx: ToolContext) -> str:
     """卡 19：list 只给 name+description；load 交给本轮上下文（不进历史）。"""
     index = (ctx.extra or {}).get("skills")
@@ -769,9 +792,19 @@ def _glob(args: dict[str, Any], ctx: ToolContext) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def default_registry(shell: Shell | None = None) -> ToolRegistry:
+def default_registry(
+    shell: Shell | None = None, only: tuple[str, ...] | None = None
+) -> ToolRegistry:
     shell_name = shell.name if shell is not None else "unknown"
     registry = ToolRegistry(shell)
+    _register_all(registry, shell_name)
+    if only is not None:
+        # 卡 20：子 agent 只拿读类工具
+        registry._specs = {name: spec for name, spec in registry._specs.items() if name in only}
+    return registry
+
+
+def _register_all(registry: ToolRegistry, shell_name: str) -> None:
     registry.register(
         ToolSpec(
             name="ls",
@@ -933,6 +966,25 @@ def default_registry(shell: Shell | None = None) -> ToolRegistry:
             },
             risk="danger",
             handler=_bash_bg,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="task",
+            description=(
+                "Delegate a self-contained subtask to a subagent with a fresh context. "
+                "The subagent only has read/grep/glob/ls. Returns its final text only."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "max_steps": {"type": "integer", "default": 12},
+                },
+                "required": ["description"],
+            },
+            risk="read",
+            handler=_task,
         )
     )
     registry.register(

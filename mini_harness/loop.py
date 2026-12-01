@@ -123,6 +123,7 @@ class AgentLoop:
             self._doc_logged = True
         self._turn_attachments = ""
         self._turn_skills = ""  # 卡 19：skill 正文只活一轮
+        self._turn_subagents = []
         try:
             attachments = resolve_mentions(user_input, self.config.workspace)
         except MentionTooLarge as exc:
@@ -435,6 +436,7 @@ class AgentLoop:
                     "hit": cached,
                     "miss": max(0, prompt_tokens - cached) if prompt_tokens else 0,
                 },
+                "subagents": list(getattr(self, "_turn_subagents", [])),
                 "tools": [
                     {
                         "name": result.name,
@@ -463,8 +465,12 @@ class AgentLoop:
         return 0
 
     def close(self) -> int:
-        """卡 11：收尾。杀掉存活的后台 job 并等待它们退出。"""
-        jobs = (self.pipeline.context.extra or {}).get("jobs")
+        """卡 11/22：收尾。杀掉存活的后台 job，并关闭 MCP 子进程。"""
+        extra = self.pipeline.context.extra or {}
+        mcp = extra.get("mcp")
+        if mcp is not None:
+            mcp.close()
+        jobs = extra.get("jobs")
         if jobs is None:
             return 0
         return jobs.close()

@@ -254,6 +254,9 @@ def main(argv: list[str] | None = None) -> int:
     note_parser = sub.add_parser("note", help="把一句话写进 AGENTS.md 约定")
     note_parser.add_argument("text")
     sub.add_parser("smoke", help="离线自检（带断言）")
+    parser.add_argument("--search", default=None, help="全文搜索历史会话")
+    parser.add_argument("--show", default=None, help="把某个会话导出为 markdown")
+    parser.add_argument("--reindex", action="store_true", help="强制重建会话索引")
     trace_parser = sub.add_parser("trace", help="渲染一次运行的时间线")
     trace_parser.add_argument("--last", action="store_true")
     trace_parser.add_argument("--session", default=None)
@@ -262,6 +265,33 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     workspace = Path(args.workspace).resolve()
+
+    if args.search is not None or args.show or args.reindex:
+        from .session_index import SessionIndex, export_markdown
+
+        index = SessionIndex(Path.home() / ".mini-harness" / "index.db", _sessions_root(workspace))
+        if args.show:
+            log_path = _sessions_root(workspace) / args.show / "session.jsonl"
+            if not log_path.is_file():
+                print(f"没有这个会话: {args.show}", file=sys.stderr)
+                return 2
+            print(export_markdown(log_path))
+            return 0
+        stats = index.rebuild(force=args.reindex)
+        print(
+            f"索引：处理 {stats['indexed']} 个会话，跳过 {stats['skipped']}，"
+            f"移除 {stats['removed']}"
+        )
+        if args.search is None:
+            return 0
+        hits = index.search(args.search)
+        if not hits:
+            print(f"没有命中: {args.search}")
+            return 0
+        for hit in hits:
+            print(f"{hit.session_id}  {hit.turn_id}  {hit.role:9s}  {hit.snippet}")
+        print(f"共 {len(hits)} 条")
+        return 0
 
     if args.command == "trace":
         return _run_trace(workspace, args.session, args.turn, args.json)

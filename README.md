@@ -35,6 +35,8 @@ python -m mini_harness chat         # 流式输出；# 写约定，/compact 压�
 ```sh
 python -m mini_harness trace --last          # 时间线：每步工具耗时/prompt/审批/压缩
 python -m mini_harness trace --last --json   # 原始记录
+python -m mini_harness --search "部署脚本"    # 全文搜历史会话（FTS5）
+python -m mini_harness --show s20261201-193316 > session.md
 ```
 
 ---
@@ -45,10 +47,15 @@ python -m mini_harness trace --last --json   # 原始记录
 |---|---|
 | 事件日志 | 只追加 JSONL；模型可见历史全部由它派生，可回放 |
 | 主循环 | turn/step 状态机；崩溃后自动补齐缺失的工具结果 |
-| 工具 | `read` `write` `edit` `grep` `ls` `glob` `bash` `bash_bg` `job_*` `todo` `ask_user` |
+| 工具 | `read` `write` `edit` `grep` `ls` `glob` `bash` `bash_bg` `job_*` `todo` `ask_user` `skill` `task` |
 | 读前编辑 | write/edit 前必须读过，且 `mtime+size+sha256` 未变 |
 | 审批 | fail-closed 四元组；`~/.mini-harness/settings.json` 的 deny > allow > ask；write/edit 显示 diff |
-| 上下文 | `AGENTS.md` 从 cwd 向上合并（远→近，近的覆盖）；`@path` 引用单文件 ≤64KB、单轮 ≤32KB |
+| 上下文 | `AGENTS.md` 从 cwd 向上合并（远→近，近的覆盖）；`@path` 引用单文件 ≤64KB/轮 ≤32KB，只进本轮 |
+| skill | `skills/<name>/SKILL.md`；system 只放一行清单，正文按需 `skill(load)` 进本轮 |
+| subagent | `task(description)` 起独立子循环，只回传最终文本；子日志不并入父日志 |
+| 执行边界 | `readonly` / `workspace` / `full` 三档；子进程清理 `*_KEY` `*_TOKEN` |
+| MCP | `.mini-harness/mcp.json` 起 stdio server，工具注册为 `mcp__<server>__<tool>` |
+| 会话检索 | SQLite FTS5；`--search` 搜历史，`--show` 导出 markdown |
 | 压缩 | 先剪枝再摘要；三步事务；收缩校验失败则回滚 |
 | 后台任务 | `bash_bg` 返回 job；输出走管道落盘；kill 杀进程组并回收 |
 | 超时 | 每轮 `max_turn_seconds` 预算；子进程工具 `tool_timeout_s` 硬截止 |
@@ -92,6 +99,12 @@ mini_harness/
   prompt.py     system prompt 分区（identity / rules / time / tool_notes）
   compaction.py 剪枝 + 摘要 + 事务 + 收缩校验
   guard.py      重复调用检测（连续链 + 滑动窗口）
+  context.py    @引用解析 + 附件快照（只进本轮）
+  boundary.py   执行边界三档 + 环境变量清理
+  skills.py     skill 索引（front matter + 32KB 上限）
+  subagent.py   子循环：独立日志、只读工具、只回传最终文本
+  mcp.py        MCP stdio client
+  session_index.py  FTS5 会话索引 + markdown 导出
   jobs.py       后台任务：管道 + 泵线程 + 硬截止 + 回收
   runtime.py    配置 / LLM（含 SSE 流式）/ trace
   console.py    UTF-8 输出兜底
@@ -109,5 +122,6 @@ tests/          210 个用例
 
 ## 文档
 
+- 卡 16/18/19/20/21/22 的实现细节见 `docs/notes/implemented/`
 - [决策笔记](docs/notes/)：`implemented/` 已落地、`proposed/` 提案、`rejected/` 否决及理由
 - 评测口径：`eval/report.py` 的输出自带样本量与"不做显著性声明"的说明

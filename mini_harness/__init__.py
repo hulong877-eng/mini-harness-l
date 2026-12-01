@@ -36,6 +36,7 @@ from .runtime import (
     ToolCall,
 )
 from .jobs import JobManager
+from .mcp import McpManager
 from .skills import SkillIndex
 from .shell import detect_shell
 from .tools import (
@@ -97,6 +98,7 @@ def build_agent(
     session_id: str | None = None,
     on_text=None,
     asker=None,
+    subagent_llm=None,
 ) -> AgentLoop:
     """按依赖顺序组装一条可运行的 agent。
 
@@ -110,6 +112,30 @@ def build_agent(
     log = LogStore(state / "session.jsonl")
     shell = detect_shell()
     registry: ToolRegistry = default_registry(shell)
+
+    # 卡 22：有 mcp.json 才起子进程，没有就是零开销
+    mcp = McpManager(workspace)
+    for tool in mcp.start():
+        def _make_handler(qualified: str):
+            def handler(args, ctx):
+                try:
+                    return mcp.call(qualified, args)
+                except Exception as exc:  # noqa: BLE001 —— 远端错误映射成工具错误
+                    from .tools import ToolError
+
+                    raise ToolError(f"{qualified}: {exc}") from None
+
+            return handler
+
+        registry.register(
+            ToolSpec(
+                name=tool.qualified,
+                description=tool.description or f"MCP tool {tool.name} on {tool.server}",
+                parameters=tool.schema,
+                risk="danger",
+                handler=_make_handler(tool.qualified),
+            )
+        )
 
     settings = Settings.load(config.settings_path)
     if answerer is None:
@@ -129,6 +155,19 @@ def build_agent(
     )
 
     # 卡 5：todo 工具把清单写进事件日志（不是内存），所以崩溃后能重建
+    def _run_sub(description: str, max_steps: int):
+        from .subagent import run_subagent
+
+        return run_subagent(
+            config=config,
+            llm=subagent_llm or model,
+            base_dir=base,
+            workspace=workspace,
+            task=description,
+            max_steps=max_steps,
+            shell=shell,
+        )
+
     agent_ref: list = [None]
     pipeline.context.extra = {
         **(pipeline.context.extra or {}),
@@ -136,9 +175,17 @@ def build_agent(
         "jobs": JobManager(state / "jobs"),
         "asker": asker,
         "tool_timeout_s": config.tool_timeout_s,
+        "mcp": mcp,
         "skills": SkillIndex(config.workspace / "skills"),
         "skill_sink": lambda name, body: setattr(
             agent_ref[0], "_turn_skills", f"--- skill: {name} ---\n{body}"
+        ),
+        # 卡 20：子 agent 用独立日志目录，只回传最终文本
+        "subagent": lambda description, max_steps: _run_sub(
+            description, max_steps
+        ),
+        "subagent_sink": lambda result: agent_ref[0]._turn_subagents.append(
+            result.as_trace()
         ),
     }
 
