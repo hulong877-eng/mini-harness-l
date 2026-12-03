@@ -464,8 +464,11 @@ class AgentLoop:
             return self.memory.doc.stats().get("tokens", 0) if visible else 0
         return 0
 
-    def close(self) -> int:
-        """卡 11/22：收尾。杀掉存活的后台 job，并关闭 MCP 子进程。"""
+    def close(self, *, verify_workspace: bool = False) -> int:
+        """卡 11/22/25：收尾。杀掉存活的后台 job，关闭 MCP 子进程。
+
+        verify_workspace 只给测试用：删掉 job 的 workspace 来证明进程真的没了。
+        """
         extra = self.pipeline.context.extra or {}
         mcp = extra.get("mcp")
         if mcp is not None:
@@ -473,7 +476,7 @@ class AgentLoop:
         jobs = extra.get("jobs")
         if jobs is None:
             return 0
-        return jobs.close()
+        return jobs.close(verify_workspace=verify_workspace)
 
     def _abort(
         self,

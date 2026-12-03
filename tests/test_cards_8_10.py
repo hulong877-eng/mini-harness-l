@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 import tempfile
 import time
@@ -27,11 +28,13 @@ def make_pipeline(workspace: Path) -> ToolPipeline:
 
 class ReadBeforeEditTests(unittest.TestCase):
     def setUp(self) -> None:
-        # 子进程 cwd 指向这个目录，Windows 上会锁住它；清理失败不影响结论
-        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self._tmp.cleanup)
-        self.dir = Path(self._tmp.name)
+        # 卡 25：mkdtemp + 显式清理顺序（先 close 再删），
+        # TemporaryDirectory 的递归清理会把"没杀干净"掩盖过去。
+        self.dir = Path(tempfile.mkdtemp(prefix="mh-jobs-"))
+        self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
         self.pipeline = make_pipeline(self.dir)
+        # LIFO：close 后注册 => 先执行 close，再删目录
+        self.addCleanup(lambda: self.pipeline.context.extra["jobs"].close(verify_workspace=True))
 
     def _run(self, name, arguments):
         return self.pipeline.execute_batch([ToolCall("c1", name, arguments)])[0]

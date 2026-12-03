@@ -1,8 +1,13 @@
-"""卡 14（jobs 存活判定与回收）· 卡 15（超时与预算）的测试。"""
+"""卡 14（jobs 存活判定与回收）· 卡 15（超时与预算）· 卡 25（套件时长）的测试。
+
+清理顺序固定：先 close()，再删目录。用 mkdtemp 而不是 TemporaryDirectory，
+因为后者会在解释器退出时递归清理，把"没杀干净"掩盖成一次静默的 PermissionError。
+"""
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,13 +28,21 @@ def _sleep_command(seconds: int = 30) -> str:
     return f'"{sys.executable}" -c "{code}"'
 
 
-class PidAliveTests(unittest.TestCase):
-    """卡 14 的正控：存活判定必须既能判活也能判死。
+class TimedCase(unittest.TestCase):
+    """卡 25：整个类超 20s 直接判失败，避免"卡住但没报错"。"""
 
-    之前用 tasklist 反查，在受限机器上恒失败 → 所有 job 被判"已退出" →
-    close() 跳过回收 → 子进程活着、cwd 钉住工作区、临时目录删不掉。
-    """
+    BUDGET_S = 20.0
 
+    def setUp(self) -> None:
+        self._started = time.perf_counter()
+
+    def tearDown(self) -> None:
+        elapsed = time.perf_counter() - self._started
+        if elapsed > self.BUDGET_S:
+            self.fail(f"{self.id()} 耗时 {elapsed:.1f}s，超过 {self.BUDGET_S:.0f}s 预算")
+
+
+class PidAliveTests(TimedCase):
     def test_own_pid_is_alive(self):
         self.assertTrue(pid_alive(os.getpid()))
 
@@ -44,46 +57,51 @@ class PidAliveTests(unittest.TestCase):
         self.assertFalse(pid_alive(-1))
 
 
-class JobReclaimTests(unittest.TestCase):
-    def test_status_uses_handle_not_pid_lookup(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            manager = JobManager(Path(tmp) / "jobs")
-            job = manager.start(detect_shell(), _sleep_command(30), Path(tmp))
-            self.assertEqual(job.status(), "running")
-            manager.kill(job.id)
-            self.assertTrue(job.status().startswith(("exited", "killed")))
-            manager.close()
+class JobReclaimTests(TimedCase):
+    def _workspace(self) -> Path:
+        directory = Path(tempfile.mkdtemp(prefix="mh-reclaim-"))
+        self.addCleanup(lambda: shutil.rmtree(directory, ignore_errors=True))
+        return directory
 
-    def test_close_unblocks_tempdir_cleanup(self):
-        """卡 14 的验收：close() 之后临时目录必须能被删掉（cwd 不再被钉住）。"""
-        tmp = tempfile.TemporaryDirectory()
-        workspace = Path(tmp.name)
-        try:
-            manager = JobManager(workspace / "jobs")
-            job = manager.start(detect_shell(), _sleep_command(30), workspace)
-            self.assertEqual(job.status(), "running")
-            manager.close()
-        finally:
-            tmp.cleanup()  # 不抛 PermissionError 才算过
+    def test_status_uses_handle_not_pid_lookup(self):
+        workspace = self._workspace()
+        manager = JobManager(workspace / "jobs")
+        self.addCleanup(lambda: manager.close(verify_workspace=True))
+        job = manager.start(detect_shell(), _sleep_command(30), workspace)
+        self.assertEqual(job.status(), "running")
+        manager.kill(job.id)
+        self.assertTrue(job.status().startswith(("exited", "killed")))
+
+    def test_close_leaves_workspace_deletable(self):
+        """卡 14/25 的验收：close() 之后 workspace 必须能被删掉。"""
+        workspace = self._workspace()
+        manager = JobManager(workspace / "jobs")
+        job = manager.start(detect_shell(), _sleep_command(30), workspace)
+        self.assertEqual(job.status(), "running")
+        # 删不掉会抛 RuntimeError，并带上 job id / pid
+        manager.close(verify_workspace=True)
+        self.assertFalse(workspace.exists(), "验证模式下 close 应当把 workspace 删掉")
 
     def test_close_is_idempotent_after_kill(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            manager = JobManager(Path(tmp) / "jobs")
-            job = manager.start(detect_shell(), _sleep_command(30), Path(tmp))
-            manager.kill(job.id)
-            self.assertEqual(manager.close(), 0)  # 已经结束，不算回收一只
-            manager.close()
+        workspace = self._workspace()
+        manager = JobManager(workspace / "jobs")
+        job = manager.start(detect_shell(), _sleep_command(30), workspace)
+        manager.kill(job.id)
+        self.assertEqual(manager.close(), 0)  # 已经结束，不算回收一只
+        manager.close()
 
 
-class ToolTimeoutTests(unittest.TestCase):
+class ToolTimeoutTests(TimedCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.dir = Path(self._tmp.name)
+        super().setUp()
+        self.dir = Path(tempfile.mkdtemp(prefix="mh-timeout-"))
+        self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
 
     def _agent(self, **config_kwargs):
         config = Config(workspace=self.dir, arm="L", **config_kwargs)
-        return build_agent(config, llm=MockLLM([]), session_id="timeout")
+        agent = build_agent(config, llm=MockLLM([]), session_id="timeout")
+        self.addCleanup(lambda: agent.close(verify_workspace=True))
+        return agent
 
     def test_bash_is_killed_at_tool_timeout(self):
         agent = self._agent(tool_timeout_s=1.0)
@@ -95,7 +113,17 @@ class ToolTimeoutTests(unittest.TestCase):
         self.assertTrue(result.is_error)
         self.assertIn("timed out", result.content)
         self.assertLess(elapsed, 6.0, "硬截止没生效")
-        agent.close()
+
+    def test_requested_timeout_cannot_exceed_ceiling(self):
+        """模型传 timeout_ms=999000 也必须被 tool_timeout_s 压住。"""
+        agent = self._agent(tool_timeout_s=1.0)
+        started = time.perf_counter()
+        result = agent.pipeline.execute_batch(
+            [ToolCall("c1", "bash", {"command": _sleep_command(999), "timeout_ms": 999_000})]
+        )[0]
+        elapsed = time.perf_counter() - started
+        self.assertTrue(result.is_error)
+        self.assertLess(elapsed, 6.0, "参数绕过了配置上限")
 
     def test_background_job_has_hard_deadline(self):
         agent = self._agent(tool_timeout_s=1.0)
@@ -105,14 +133,13 @@ class ToolTimeoutTests(unittest.TestCase):
         while time.time() < deadline and job.status() == "running":
             time.sleep(0.1)
         self.assertNotEqual(job.status(), "running", "硬截止没杀掉后台任务")
-        agent.close()
 
 
-class TurnBudgetTests(unittest.TestCase):
+class TurnBudgetTests(TimedCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.dir = Path(self._tmp.name)
+        super().setUp()
+        self.dir = Path(tempfile.mkdtemp(prefix="mh-budget-"))
+        self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
         (self.dir / "a.py").write_text("x = 1\n", encoding="utf-8")
 
     def test_turn_timeout_closes_and_stays_derivable(self):
@@ -130,27 +157,24 @@ class TurnBudgetTests(unittest.TestCase):
 
         config = Config(workspace=self.dir, arm="L", max_steps=10, max_turn_seconds=0.5)
         agent = build_agent(config, llm=SlowLLM(), session_id="budget")
+        self.addCleanup(agent.close)
         result = agent.run_turn("一直读")
         self.assertEqual(result.reason, "timeout")
 
         ends = [e for e in agent.log.read() if e.type == "turn_end"]
         self.assertEqual(ends[-1].payload["reason"], "timeout")
-        # 收尾之后历史仍然可派生（没有半截 tool_call）
         self.assertTrue(agent.log.derive_messages())
         self.assertEqual(agent.log.repaired_calls, 0)
-        agent.close()
 
     def test_step_trace_records_turn_elapsed(self):
         config = Config(workspace=self.dir, arm="L", max_steps=2)
-        agent = build_agent(
-            config, llm=MockLLM([LLMResponse(text="ok")]), session_id="elapsed"
-        )
+        agent = build_agent(config, llm=MockLLM([LLMResponse(text="ok")]), session_id="elapsed")
+        self.addCleanup(agent.close)
         agent.run_turn("随便")
         steps = [r for r in agent.tracer.records if r.get("kind") == "step"]
         self.assertTrue(steps)
         self.assertIn("turn_elapsed_s", steps[0])
         self.assertGreaterEqual(steps[0]["turn_elapsed_s"], 0)
-        agent.close()
 
 
 if __name__ == "__main__":

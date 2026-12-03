@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import shutil
 import sys
 import tempfile
 import time
@@ -78,15 +79,14 @@ def _sleep_command(seconds: int = 30) -> str:
 
 class JobLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
-        # 子进程 cwd 指向这个目录，Windows 上会锁住它；清理失败不影响结论
-        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self._tmp.cleanup)
-        self.dir = Path(self._tmp.name)
+        # 卡 25：mkdtemp + 显式清理顺序，先 close 再删
+        self.dir = Path(tempfile.mkdtemp(prefix="mh-lifecycle-"))
+        self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
 
     def test_close_kills_live_jobs(self):
         manager = JobManager(self.dir / "jobs")
-        command = _sleep_command()
-        job = manager.start(detect_shell(), command, self.dir)
+        self.addCleanup(lambda: manager.close(verify_workspace=True))
+        job = manager.start(detect_shell(), _sleep_command(), self.dir)
         self.assertTrue(pid_alive(job.pid))
 
         closed = manager.close()
@@ -96,15 +96,14 @@ class JobLifecycleTests(unittest.TestCase):
     def test_agent_close_kills_jobs_and_releases_files(self):
         config = Config(workspace=self.dir, arm="L", max_steps=2)
         agent = build_agent(config, llm=MockLLM([]), session_id="s-close")
+        self.addCleanup(lambda: agent.close(verify_workspace=True))
         manager = agent.pipeline.context.extra["jobs"]
-        command = _sleep_command()
-        job = manager.start(detect_shell(), command, self.dir)
+        job = manager.start(detect_shell(), _sleep_command(), self.dir)
         self.assertTrue(pid_alive(job.pid))
 
-        agent.close()
+        agent.close(verify_workspace=True)
         self.assertFalse(pid_alive(job.pid))
-        # 句柄都关了，临时目录才能被删掉（Windows 上是 WinError 32）
-        self._tmp.cleanup()
+        self.assertFalse(self.dir.exists(), "close 之后 workspace 应当已经删掉")
 
     def test_close_is_idempotent(self):
         manager = JobManager(self.dir / "jobs")

@@ -39,6 +39,7 @@ class Job:
     handle: object | None = None
     thread: threading.Thread | None = None
     timer: threading.Timer | None = None
+    workspace: Path | None = None
     killed: bool = False
     exit_code: int | None = None
     extra: dict = field(default_factory=dict)
@@ -169,6 +170,7 @@ class JobManager:
             started_at=time.time(),
             proc=proc,
             handle=proc.stdout,
+            workspace=Path(workspace),
         )
         job.thread = threading.Thread(
             target=self._pump, args=(job,), name=f"job-pump-{job_id}", daemon=True
@@ -264,11 +266,15 @@ class JobManager:
             "truncated": truncated,
         }
 
-    def close(self) -> int:
-        """卡 11：进程退出前收尾——杀掉存活 job、等它们真的结束、关掉残留句柄。
+    def close(self, *, verify_workspace: bool = False) -> int:
+        """进程退出前收尾——杀掉存活 job、等它们真的结束、关掉残留句柄。
 
-        这是 Windows 上 PermissionError 的根因：被 kill 的子进程仍短暂持有日志文件，
-        临时目录清理就会失败。
+        `verify_workspace=True` 时额外做一次"可删性验证"：300ms 内尝试删掉
+        job 的 workspace，删不掉就抛错并带上 job id/pid。
+
+        这个开关默认关闭：生产环境的 workspace 是用户目录，不能删。
+        测试里打开它，让"没杀干净"变成显式失败，而不是被 tempfile 的
+        递归清理悄悄掩盖。
         """
         closed = 0
         for job in list(self._jobs.values()):
@@ -284,7 +290,31 @@ class JobManager:
                 job.timer.cancel()
             if job.thread is not None:
                 job.thread.join(timeout=KILL_WAIT_S)
+        if verify_workspace:
+            for job in list(self._jobs.values()):
+                self._assert_reclaimable(job)
         return closed
+
+    @staticmethod
+    def _assert_reclaimable(job: Job, timeout: float = 0.3) -> None:
+        import shutil
+
+        if job.workspace is None or not job.workspace.exists():
+            return
+        deadline = time.time() + timeout
+        while True:
+            try:
+                shutil.rmtree(job.workspace)
+                return
+            except FileNotFoundError:
+                return
+            except OSError as exc:
+                if time.time() >= deadline:
+                    raise RuntimeError(
+                        f"job {job.id} (pid={job.pid}) 没杀干净："
+                        f"workspace 在 {timeout}s 内仍无法删除（{exc}）"
+                    ) from exc
+                time.sleep(0.05)
 
     def listing(self) -> list[dict]:
         out = []

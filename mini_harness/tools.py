@@ -651,12 +651,10 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
     if hint is not None:
         raise ToolError(hint)
 
-    # 卡 15：子进程类工具的硬截止来自配置，参数只能往小调
+    # 卡 15/25：硬截止来自配置，模型给的 timeout_ms 只能往小调
     ceiling = float((ctx.extra or {}).get("tool_timeout_s") or 120.0)
-    requested = args.get("timeout_ms")
-    timeout_s = min(float(requested) / 1000.0, ceiling) if requested else ceiling
-    timeout_ms = int(timeout_s * 1000)
-    timeout_s = max(0.1, timeout_s)
+    timeout_ms = min(int(args.get("timeout_ms") or ceiling * 1000), int(ceiling * 1000))
+    timeout_s = max(0.1, timeout_ms / 1000.0)
 
     popen_kwargs: dict[str, Any] = {}
     if os.name == "posix":
