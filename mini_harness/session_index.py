@@ -57,6 +57,16 @@ class SessionIndex:
             except sqlite3.OperationalError as inner:
                 conn.close()
                 raise RuntimeError(f"SQLite 没有 FTS5 支持: {inner}") from exc
+        # FTS5 虚拟表**不支持 LIKE 扫描**（会静默返回空），
+        # 而 trigram 分词要求查询 ≥3 字符。中文两字词（"部署""压缩"）是最常见的
+        # 查询形态，所以另存一张普通表专门做短查询的子串匹配。
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS messages_plain ("
+            "session_id TEXT, turn_id TEXT, role TEXT, ts TEXT, text TEXT)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_plain_session ON messages_plain(session_id)"
+        )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS indexed ("
             "session_id TEXT PRIMARY KEY, mtime REAL, size INTEGER)"
@@ -116,10 +126,17 @@ class SessionIndex:
                     skipped += 1
                     continue
                 conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM messages_plain WHERE session_id = ?", (session_id,))
+                rows = self._rows_for(session_id, path)
                 conn.executemany(
                     "INSERT INTO messages (session_id, turn_id, role, ts, text) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    self._rows_for(session_id, path),
+                    rows,
+                )
+                conn.executemany(
+                    "INSERT INTO messages_plain (session_id, turn_id, role, ts, text) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    rows,
                 )
                 conn.execute(
                     "INSERT OR REPLACE INTO indexed (session_id, mtime, size) VALUES (?, ?, ?)",
@@ -131,6 +148,7 @@ class SessionIndex:
                 if session_id in files:
                     continue
                 conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM messages_plain WHERE session_id = ?", (session_id,))
                 conn.execute("DELETE FROM indexed WHERE session_id = ?", (session_id,))
                 removed += 1
 
@@ -147,11 +165,11 @@ class SessionIndex:
         conn = self._connect()
         try:
             if len(query.strip()) < 3:
-                # trigram 至少要 3 个字符；短查询退化成子串扫描
+                # trigram 至少要 3 个字符；短查询走普通表做子串匹配
                 pattern = f"%{query.strip()}%"
                 rows = conn.execute(
                     "SELECT session_id, turn_id, role, substr(text, 1, 120) "
-                    "FROM messages WHERE text LIKE ? LIMIT ?",
+                    "FROM messages_plain WHERE text LIKE ? LIMIT ?",
                     (pattern, limit),
                 ).fetchall()
                 return [Hit(*row) for row in rows]

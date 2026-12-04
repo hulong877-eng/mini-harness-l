@@ -47,12 +47,13 @@ python -m mini_harness --show s20261201-193316 > session.md
 |---|---|
 | 事件日志 | 只追加 JSONL；模型可见历史全部由它派生，可回放 |
 | 主循环 | turn/step 状态机；崩溃后自动补齐缺失的工具结果 |
-| 工具 | `read` `write` `edit` `apply_patch` `grep` `ls` `glob` `bash` `bash_bg` `job_*` `todo` `ask_user` `skill` `task` |
+| 工具 | `read` `write` `edit` `apply_patch` `grep` `ls` `glob` `bash` `bash_bg` `job_*` `todo` `ask_user` `skill` `task` `team` |
 | 读前编辑 | write/edit 前必须读过，且 `mtime+size+sha256` 未变 |
 | 审批 | fail-closed 四元组；`~/.mini-harness/settings.json` 的 deny > allow > ask；write/edit 显示 diff |
 | 上下文 | `AGENTS.md` 从 cwd 向上合并（远→近，近的覆盖）；`@path` 引用单文件 ≤64KB/轮 ≤32KB，只进本轮 |
 | skill | `skills/<name>/SKILL.md`；system 只放一行清单，正文按需 `skill(load)` 进本轮 |
 | subagent | `task(description)` 起独立子循环，只回传最终文本；子日志不并入父日志 |
+| 并发 | `team(tasks[])` 用线程池并行跑多个子 agent；同一步的只读工具也并行 |
 | 执行边界 | `readonly` / `workspace` / `full` 三档；子进程清理 `*_KEY` `*_TOKEN` |
 | MCP | `.mini-harness/mcp.json` 起 stdio server，工具注册为 `mcp__<server>__<tool>` |
 | 会话检索 | SQLite FTS5；`--search` 搜历史，`--show` 导出 markdown |

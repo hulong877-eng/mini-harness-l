@@ -291,8 +291,33 @@ class ToolPipeline:
         self.budgets = {**DEFAULT_BUDGETS, **(budgets or {})}
         self.log: Any = None  # 由 loop 注入，用于把 trace 落盘
 
+    READ_ONLY_PARALLEL = {"read", "grep", "glob", "ls", "job_output", "job_list"}
+
     def execute_batch(self, calls: list[ToolCall], agent_key: str = "agent") -> list[ToolResult]:
-        results = [self._execute_one(call, agent_key) for call in calls]
+        # 同一步里的只读工具可以并行：它们不改状态，顺序无关。
+        # 写类工具保持串行，避免并发写同一文件。
+        if len(calls) > 1 and all(call.name in self.READ_ONLY_PARALLEL for call in calls):
+            from .concurrency import map_parallel
+
+            raw = map_parallel(
+                lambda call: self._execute_one(call, agent_key), calls, max_workers=4
+            )
+            results = []
+            for call, item in zip(calls, raw):
+                if isinstance(item, ToolResult):
+                    results.append(item)
+                else:
+                    results.append(
+                        ToolResult(
+                            call_id=call.call_id,
+                            name=call.name,
+                            content=f"{type(item).__name__}: {item}",
+                            is_error=True,
+                            duration_ms=0,
+                        )
+                    )
+        else:
+            results = [self._execute_one(call, agent_key) for call in calls]
         # 不变量（对应详细设计 M3.3）。用 raise 而不是 assert：
         # `python -O` 会把 assert 全部去掉，关键不变量不能靠它守。
         if len(results) != len(calls):
@@ -524,6 +549,55 @@ def _edit(args: dict[str, Any], ctx: ToolContext) -> str:
     return f"replaced {count if replace_all else 1} occurrence(s) in {args.get('path')}"
 
 
+MAX_GREP_FILE_BYTES = 1_000_000
+
+
+def _gitignore_patterns(root: Path) -> list[str]:
+    path = root / ".gitignore"
+    if not path.is_file():
+        return []
+    patterns: list[str] = []
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line.startswith("!"):
+            continue
+        patterns.append(line.rstrip("/"))
+    return patterns
+
+
+def _ignored(relative: str, patterns: list[str]) -> bool:
+    if not patterns:
+        return False
+    name = relative.rsplit("/", 1)[-1]
+    for pattern in patterns:
+        if fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(name, pattern):
+            return True
+        if fnmatch.fnmatch(relative, pattern + "/*"):
+            return True
+    return False
+
+
+def _grep_with_ripgrep(pattern: str, root: Path, include: str | None) -> str | None:
+    """有 rg 就用 rg（它懂 .gitignore、快得多）；没有就返回 None 走 Python 实现。"""
+    import shutil as _shutil
+
+    binary = _shutil.which("rg")
+    if binary is None:
+        return None
+    command = [binary, "--no-heading", "--line-number", "--color", "never", "--max-columns", "400"]
+    if include:
+        command += ["--glob", include]
+    command += [pattern, str(root)]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=30, errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode not in (0, 1):
+        return None  # 正则语法错误等，交给 Python 实现报出准确信息
+    output = (completed.stdout or "").strip()
+    return output or "no matches"
+
+
 def _grep(args: dict[str, Any], ctx: ToolContext) -> str:
     pattern = args.get("pattern")
     if not isinstance(pattern, str) or not pattern:
@@ -539,6 +613,12 @@ def _grep(args: dict[str, Any], ctx: ToolContext) -> str:
     if not root.exists():
         raise ToolError(f"path not found: {args.get('path')}")
 
+    if root.is_dir():
+        via_rg = _grep_with_ripgrep(pattern, root, include if isinstance(include, str) else None)
+        if via_rg is not None:
+            return via_rg
+
+    ignore_patterns = _gitignore_patterns(ctx.workspace)
     matches: list[str] = []
     total = 0
     files = [root] if root.is_file() else sorted(root.rglob("*"))
@@ -547,7 +627,15 @@ def _grep(args: dict[str, Any], ctx: ToolContext) -> str:
             continue
         if any(part in SKIP_DIRS for part in path.relative_to(ctx.workspace).parts):
             continue
+        relative = str(path.relative_to(ctx.workspace)).replace("\\", "/")
+        if _ignored(relative, ignore_patterns):
+            continue
         if include and not fnmatch.fnmatch(path.name, include):
+            continue
+        try:
+            if path.stat().st_size > MAX_GREP_FILE_BYTES:
+                continue  # 大文件跳过：宁可漏，不要卡
+        except OSError:
             continue
         try:
             text = path.read_text(encoding="utf-8-sig", errors="replace")
@@ -599,6 +687,51 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             )
     except (ProcessLookupError, OSError):
         proc.kill()
+
+
+def _team(args: dict[str, Any], ctx: ToolContext) -> str:
+    """并发跑多个子 agent，按输入顺序汇总。"""
+    raw = args.get("tasks")
+    if not isinstance(raw, list) or not raw:
+        raise ToolError("tasks must be a non-empty list of descriptions")
+    descriptions: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            descriptions.append(item.strip())
+        elif isinstance(item, dict) and str(item.get("description") or "").strip():
+            descriptions.append(str(item["description"]).strip())
+        else:
+            raise ToolError("each task must be a string or {description}")
+    if len(descriptions) > 8:
+        raise ToolError("at most 8 tasks at a time; split them into batches")
+
+    factory = (ctx.extra or {}).get("team")
+    if factory is None:
+        raise ToolError("team execution is not available in this workspace")
+    max_steps = int(args.get("max_steps") or 12)
+    max_steps = max(1, min(max_steps, 40))
+
+    results = factory(descriptions, max_steps)
+    sink = (ctx.extra or {}).get("subagent_sink")
+
+    blocks: list[str] = []
+    failed = 0
+    for index, result in enumerate(results, start=1):
+        if isinstance(result, Exception):  # 池里抛出来的
+            failed += 1
+            blocks.append(f"[{index}] failed: {type(result).__name__}: {result}")
+            continue
+        if sink is not None:
+            sink(result)
+        if result.error:
+            failed += 1
+        status = "error" if result.error else ("truncated" if result.truncated else "ok")
+        body = (result.text or "").strip() or "(no text)"
+        blocks.append(
+            f"[{index}] subagent {result.id} · {result.steps} steps · {status}\n{body}"
+        )
+    header = f"ran {len(results)} subagents in parallel ({failed} failed)"
+    return header + "\n\n" + "\n\n".join(blocks)
 
 
 def _task(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -1183,6 +1316,29 @@ def _register_all(registry: ToolRegistry, shell_name: str) -> None:
             },
             risk="write",
             handler=_apply_patch,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="team",
+            description=(
+                "Run several subagents concurrently (bounded pool) and collect their "
+                "final texts in input order. Use it when subtasks are independent."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 8,
+                    },
+                    "max_steps": {"type": "integer", "default": 12},
+                },
+                "required": ["tasks"],
+            },
+            risk="read",
+            handler=_team,
         )
     )
     registry.register(

@@ -70,6 +70,23 @@ class SessionSearchTests(unittest.TestCase):
         hit = index.search("部署")[0]
         self.assertEqual(hit.turn_id, "t1")
 
+    def test_v0_session_without_meta_can_be_indexed(self):
+        """卡 30 加了 session_meta；老日志（没有 meta 行）必须仍能建索引。"""
+        directory = self.sessions / "s-v0"
+        directory.mkdir()
+        lines = [
+            json.dumps({"type": "turn_start", "payload": {"turn_id": "t1"}}),
+            json.dumps({"type": "user_message", "payload": {"text": "迁移前的会话记录", "source": "user"}}),
+        ]
+        (directory / "session.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        index = SessionIndex(self.db, self.sessions)
+        stats = index.rebuild()
+        self.assertGreaterEqual(stats["indexed"], 4)
+        hits = index.search("迁移前")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].session_id, "s-v0")
+
     def test_search_1000_messages_under_200ms(self):
         big = self.sessions / "s4"
         big.mkdir()

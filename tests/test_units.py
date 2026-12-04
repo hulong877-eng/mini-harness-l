@@ -199,10 +199,13 @@ class CompactionTests(unittest.TestCase):
 
     def test_summarize_creates_checkpoint_at_anchor(self):
         self._seed(pairs=5)
-        compactor = Compactor(self._config(5000), self.log, MockLLM([LLMResponse(text="摘要内容")]))
+        llm = MockLLM([LLMResponse(text="摘要内容")])
+        compactor = Compactor(self._config(5000), self.log, llm)
         result = compactor.compact_if_needed()
         self.assertIsNotNone(result)
         self.assertTrue(result["summarized"])
+        # M10 变异（摘要调用伪装成主调用）必须被杀：摘要请求要能单独识别
+        self.assertIn("compaction", llm.purposes)
 
         events = self.log.read()
         kinds = [event.type for event in events]

@@ -168,6 +168,15 @@ def build_agent(
             shell=shell,
         )
 
+    def _run_team(descriptions: list[str], max_steps: int):
+        from .concurrency import map_parallel
+
+        return map_parallel(
+            lambda description: _run_sub(description, max_steps),
+            descriptions,
+            max_workers=4,
+        )
+
     agent_ref: list = [None]
     pipeline.context.extra = {
         **(pipeline.context.extra or {}),
@@ -187,6 +196,7 @@ def build_agent(
         "subagent": lambda description, max_steps: _run_sub(
             description, max_steps
         ),
+        "team": lambda descriptions, max_steps: _run_team(descriptions, max_steps),
         "subagent_sink": lambda result: agent_ref[0]._turn_subagents.append(
             result.as_trace()
         ),

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from mini_harness import ToolCall
 from mini_harness.approval import Approval, AutoApprove
+from mini_harness.concurrency import rmtree_retry
 from mini_harness.jobs import JobManager, pid_alive
 from mini_harness.log import LogStore
 from mini_harness.context import MentionTooLarge, resolve_mentions
@@ -31,7 +32,7 @@ class ReadBeforeEditTests(unittest.TestCase):
         # 卡 25：mkdtemp + 显式清理顺序（先 close 再删），
         # TemporaryDirectory 的递归清理会把"没杀干净"掩盖过去。
         self.dir = Path(tempfile.mkdtemp(prefix="mh-jobs-"))
-        self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
+        self.addCleanup(lambda: rmtree_retry(self.dir))
         self.pipeline = make_pipeline(self.dir)
         # LIFO：close 后注册 => 先执行 close，再删目录
         self.addCleanup(lambda: self.pipeline.context.extra["jobs"].close(verify_workspace=True))
