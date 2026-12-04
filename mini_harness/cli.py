@@ -266,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--json", action="store_true", help="list/export 输出 JSON")
+    parser.add_argument("--goal", default=None, help="按目标自动续跑")
     parser.add_argument("--export-all", action="store_true")
     parser.add_argument("--out", default=None, help="--export-all 的输出目录")
     parser.add_argument("--resume", default=None, metavar="ID")
@@ -405,6 +406,14 @@ def main(argv: list[str] | None = None) -> int:
         agent.log.append("notice", {"text": f"已记录约定：{args.text}", "kind": "note_saved"})
         print("已写入 AGENTS.md")
         return 0
+
+    if args.goal:
+        from .goal import GoalState
+
+        state = GoalState(objective=args.goal, max_rounds=int(args.limit or 5))
+        result = agent.run_goal(state)
+        print(result.summary())
+        return 0 if result.reason == "goal_met" else 1
 
     if args.command == "run":
         try:

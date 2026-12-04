@@ -25,6 +25,7 @@ from .log import LogStore, estimate_text_tokens
 from .changes import capture, diff, render_for_system
 from .hooks import notices as hook_notices, run_hooks
 from .services import Services
+from .goal import GoalResult, GoalState
 from .context import MentionTooLarge, render_attachments, resolve_mentions, write_snapshot
 from .memory import MemoryManager
 from .prompt import IDENTITY, SystemPrompt
@@ -527,6 +528,42 @@ class AgentLoop:
             turn_id, steps, "aborted", None, compactions,
             main_prompt_tokens, main_completion_tokens, main_cached_tokens, started,
         )
+
+    # ---------- 卡 39：goal loop ----------
+
+    def _default_goal_met(self) -> bool:
+        board = getattr(self.services, "board", None)
+        return bool(board is not None and board.all_done())
+
+    def run_goal(self, goal: GoalState | str, evaluator=None, progress=None) -> GoalResult:
+        """反复 run_turn 直到达成/超预算/停滞。evaluator 可选，默认看任务板。"""
+        state = goal if isinstance(goal, GoalState) else GoalState(objective=str(goal))
+        result = GoalResult(goal=state)
+        no_change = 0
+        while True:
+            turn = self.run_turn(state.objective)
+            state.rounds += 1
+            state.add_usage(turn.prompt_tokens + turn.completion_tokens)
+            result.turns.append(turn)
+
+            met = evaluator(turn) if evaluator is not None else self._default_goal_met()
+            changes = getattr(self, "_last_changes", {}) or {}
+            if changes.get("files"):
+                no_change = 0
+            else:
+                no_change += 1
+
+            if met:
+                state.reason = "goal_met"
+                return result
+            if state.rounds >= state.max_rounds or state.used_tokens >= state.token_budget:
+                state.reason = "budget"
+                return result
+            if no_change >= 2:
+                state.reason = "stalled"
+                return result
+            if progress is not None:
+                progress(state)
 
     def _close(
         self,
