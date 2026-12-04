@@ -72,6 +72,8 @@ class Services:
     subagents_run: list[dict] = field(default_factory=list)
 
     read_receipts: dict[str, Any] = field(default_factory=dict)
+    # 45-6：被 shell 改过的文件，读凭据作废，编辑前必须重新 read
+    stale_reads: set[str] = field(default_factory=set)
 
 
 class Provider:

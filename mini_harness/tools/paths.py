@@ -32,6 +32,10 @@ def require_fresh_read(ctx: ToolContext, path: Path, relative: str) -> None:
     """卡 8：write/edit 前必须"读过且没变"。"""
     if not path.exists():
         return
+    if relative in (ctx.services.stale_reads or set()):
+        raise ToolError(
+            f"stale read: {relative} was modified by a shell command; read it again before editing"
+        )
     receipts = ctx.services.read_receipts or {}
     recorded = receipts.get(relative)
     if recorded is None:

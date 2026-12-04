@@ -41,6 +41,7 @@ def _read(args: dict[str, Any], ctx: ToolContext) -> str:
         raise ToolError(f"offset {offset} beyond end of file ({len(lines)} lines)")
     relative = str(args.get("path") or "")
     ctx.services.read_receipts[relative] = fingerprint(path)
+    ctx.services.stale_reads.discard(relative)
     body = "\n".join(f"{offset + i:6}\u2192{line}" for i, line in enumerate(window))
     remaining = len(lines) - (offset - 1 + len(window))
     if remaining > 0:

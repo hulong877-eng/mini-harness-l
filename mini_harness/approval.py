@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import difflib
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal
@@ -72,6 +73,7 @@ class Approval:
         call_id: str,
         arguments: dict | None = None,
         reason: str | None = None,
+        timeout_s: float | None = 300.0,
     ) -> Outcome:
         request = ApprovalRequest(
             request_id=self._next_request_id(),
@@ -94,13 +96,37 @@ class Approval:
             outcome: Outcome = "rejected"
             decided_by = "policy:never"
         else:
-            outcome, decided_by = self._dispatch(request)
+            outcome, decided_by = self._dispatch(request, timeout_s=timeout_s)
 
         self.log.append(
             "approval_decided",
             {"request_id": request.request_id, "outcome": outcome, "decided_by": decided_by},
         )
         return outcome
+
+    @staticmethod
+    def _call_answerer(answerer, request, timeout_s):
+        """45-2：给应答者加超时。超时 = cancelled/timeout，而不是无限等。"""
+        if not timeout_s or timeout_s <= 0:
+            return answerer(request)
+        box: dict = {}
+        done = threading.Event()
+
+        def run():
+            try:
+                box["value"] = answerer(request)
+            except BaseException as exc:  # noqa: BLE001 —— 由调用方收敛
+                box["error"] = exc
+            finally:
+                done.set()
+
+        thread = threading.Thread(target=run, name="mh-approval", daemon=True)
+        thread.start()
+        if not done.wait(timeout_s):
+            raise TimeoutError(f"approval timed out after {timeout_s}s")
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
 
     # ---------- 内部 ----------
 
@@ -119,10 +145,12 @@ class Approval:
                 continue
         return f"appr-{highest + 1}"
 
-    def _dispatch(self, request: ApprovalRequest) -> tuple[Outcome, str]:
+    def _dispatch(self, request: ApprovalRequest, timeout_s: float | None = 300.0) -> tuple[Outcome, str]:
         for answerer in self.answerers:
             try:
-                result = answerer(request)
+                result = self._call_answerer(answerer, request, timeout_s)
+            except TimeoutError:
+                return "cancelled", "timeout"
             except Exception as exc:  # noqa: BLE001 —— 应答者异常必须收敛为拒绝
                 print(f"[approval] answerer raised {exc!r}; failing closed")
                 return "unavailable", "answerer-raised"

@@ -279,6 +279,23 @@ class ToolPipeline:
 
     # ---------- 单个 ----------
 
+    def _invalidate_stale_receipts(self) -> list[str]:
+        """45-6：bash 能绕过 write 护栏，所以跑完要核对读凭据。"""
+        from .paths import fingerprint
+
+        receipts = self.context.services.read_receipts or {}
+        stale: list[str] = []
+        for relative, recorded in list(receipts.items()):
+            candidate = Path(relative)
+            if not candidate.is_absolute():
+                candidate = self.context.workspace / candidate
+            current = fingerprint(candidate) if candidate.is_file() else None
+            if current != recorded:
+                stale.append(relative)
+                receipts.pop(relative, None)
+                self.context.services.stale_reads.add(relative)
+        return stale
+
     def _intent_targets(self, name: str, arguments: dict[str, Any]) -> dict[str, str]:
         if name not in {"write", "edit", "apply_patch"}:
             return {}
@@ -374,6 +391,13 @@ class ToolPipeline:
             else:
                 raw = spec.handler(call.arguments, self.context)
             is_error = False
+            if spec.name in {"bash", "bash_bg"}:
+                stale = self._invalidate_stale_receipts()
+                if stale:
+                    raw = (
+                        f"{raw}\n[shell modified: {', '.join(stale)}; "
+                        "read receipts invalidated, re-read before editing]"
+                    )
         except ToolError as exc:
             raw, is_error = str(exc), True
         except Exception as exc:  # noqa: BLE001 —— 工具内部异常不能逃出管线
