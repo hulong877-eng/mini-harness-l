@@ -21,13 +21,16 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from .approval import Approval
+from . import patch as patches
 from .boundary import clean_env
+from .hooks import blocking_reason, notices as hook_notices, run_hooks
 from .runtime import ToolCall
 from .shell import Shell, shell_hint
 
@@ -43,6 +46,64 @@ SKIP_DIRS = {
 }
 
 # 卡 1：命中这些模式时 read 也需要审批（凭据不该被"只读工具"顺手读走）
+SPILL_THRESHOLD = 30_000   # 字符
+SPILL_HEAD = 2_000
+SPILL_TAIL = 2_000
+
+
+def spill_text(text: str, call_id: str, ctx: ToolContext) -> str:
+    """卡 28：把超大输出写到 <state>/spill/<call_id>.txt，返回头尾摘要。
+
+    必须在"按工具预算截断"之前调用，否则原文已经被砍到 20k，
+    落盘的就只是被砍过的版本。
+    """
+    if len(text) <= SPILL_THRESHOLD:
+        return text
+    spill_dir = (ctx.extra or {}).get("spill_dir")
+    if spill_dir is None:
+        return text
+    directory = Path(spill_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{call_id}.txt"
+    target.write_text(text, encoding="utf-8")
+    lines = text.count(chr(10)) + 1
+    return (
+        f"[output spilled: {len(text)} chars, {lines} lines -> {target}]\n"
+        f"--- head ---\n{text[:SPILL_HEAD]}\n"
+        f"--- tail ---\n{text[-SPILL_TAIL:]}\n"
+        f"Use the read tool with offset/limit to page through the full file."
+    )
+
+
+def _spill_if_large(result: ToolResult, ctx: ToolContext) -> ToolResult:
+    """卡 28：输出过大就落盘，只把头尾塞回上下文。"""
+    content = result.content or ""
+    if len(content) <= SPILL_THRESHOLD:
+        return result
+    spill_dir = (ctx.extra or {}).get("spill_dir")
+    if spill_dir is None:
+        return result
+    directory = Path(spill_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{result.call_id}.txt"
+    target.write_text(content, encoding="utf-8")
+    lines = content.count(chr(10)) + 1
+    summary = (
+        f"[output spilled: {len(content)} chars, {lines} lines -> {target}]\n"
+        f"--- head ---\n{content[:SPILL_HEAD]}\n"
+        f"--- tail ---\n{content[-SPILL_TAIL:]}\n"
+        f"Use the read tool with offset/limit to page through the full file."
+    )
+    return ToolResult(
+        call_id=result.call_id,
+        name=result.name,
+        content=summary,
+        is_error=result.is_error,
+        duration_ms=result.duration_ms,
+        truncated=True,
+    )
+
+
 TODO_STATUSES = ("pending", "doing", "done")
 
 
@@ -242,7 +303,8 @@ class ToolPipeline:
             raise RuntimeError("tool batch drifted: call_id order changed")
         if len({r.call_id for r in results}) != len(results):
             raise RuntimeError("tool batch produced duplicate call_ids")
-        return results
+        # 卡 28：超大输出落盘，避免一次工具调用把上下文打爆
+        return [_spill_if_large(result, self.context) for result in results]
 
     # ---------- 单个 ----------
 
@@ -281,6 +343,23 @@ class ToolPipeline:
             if outcome != "allowed-once":
                 return done(f"not approved (outcome={outcome}); operation skipped", True)
 
+        # 卡 31：pre_tool hook 可以拒绝
+        hooks = (self.context.extra or {}).get("hooks") or {}
+        notice = (self.context.extra or {}).get("hook_notice")
+        if hooks.get("pre_tool"):
+            outcomes = run_hooks(
+                hooks["pre_tool"],
+                {"event": "pre_tool", "tool": call.name, "arguments": call.arguments,
+                 "workspace": str(self.context.workspace)},
+                cwd=self.context.workspace,
+            )
+            if notice is not None:
+                for text in hook_notices(outcomes):
+                    notice(text)
+            blocked = blocking_reason(outcomes)
+            if blocked is not None:
+                return done(f"rejected by hook: {blocked}", True)
+
         # ② 执行 + 异常收敛
         try:
             raw = spec.handler(call.arguments, self.context)
@@ -290,9 +369,23 @@ class ToolPipeline:
         except Exception as exc:  # noqa: BLE001 —— 工具内部异常不能逃出管线
             raw, is_error = f"{type(exc).__name__}: {exc}", True
 
-        # ③ post：统一截断
+        # 卡 31：post_tool 只记录，不影响结果
+        if hooks.get("post_tool"):
+            outcomes = run_hooks(
+                hooks["post_tool"],
+                {"event": "post_tool", "tool": call.name, "arguments": call.arguments,
+                 "is_error": is_error, "output": str(raw)[:2000]},
+                cwd=self.context.workspace,
+            )
+            if notice is not None:
+                for text in hook_notices(outcomes):
+                    notice(text)
+
+        # ③ post：先 spill 再截断（顺序反了就只能落盘被砍过的版本）
         budget = self.budgets.get(spec.name, 20_000)
-        content, truncated = truncate(str(raw), budget)
+        content, truncated = truncate(
+            spill_text(str(raw), call.call_id, self.context), budget
+        )
         return done(content, is_error, truncated)
 
 
@@ -640,6 +733,39 @@ def _job_kill(args: dict[str, Any], ctx: ToolContext) -> str:
     return detail
 
 
+class _PipeReader:
+    """后台读线程：把管道读进缓冲区。
+
+    关键点：主流程**不等 EOF**。kill 之后如果孙进程还握着管道，
+    EOF 可能永远不来——这就是原来 communicate() 卡死的原因。
+    """
+
+    def __init__(self, stream) -> None:
+        self._buffer = bytearray()
+        self._lock = threading.Lock()
+        self.stream = stream
+        self.thread = threading.Thread(target=self._pump, daemon=True)
+        self.thread.start()
+
+    def _pump(self) -> None:
+        try:
+            while True:
+                chunk = self.stream.read1(65536) if hasattr(self.stream, "read1") else self.stream.read(65536)
+                if not chunk:
+                    break
+                with self._lock:
+                    self._buffer.extend(chunk)
+        except (ValueError, OSError):
+            pass
+
+    def snapshot(self) -> bytes:
+        with self._lock:
+            return bytes(self._buffer)
+
+    def join(self, timeout: float) -> None:
+        self.thread.join(timeout)
+
+
 def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
     command = args.get("command")
     if not isinstance(command, str) or not command.strip():
@@ -670,19 +796,26 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
         env=clean_env(),  # 卡 21：子进程不该继承 *_KEY / *_TOKEN
         **popen_kwargs,
     )
+    out_reader = _PipeReader(proc.stdout)
+    err_reader = _PipeReader(proc.stderr)
+    timed_out = False
     try:
-        stdout_raw, stderr_raw = proc.communicate(timeout=timeout_s)
+        proc.wait(timeout=timeout_s)
     except subprocess.TimeoutExpired:
+        timed_out = True
         _kill_tree(proc)
-        stdout_raw, stderr_raw = proc.communicate()
-        partial = _decode_output(stdout_raw) + _decode_output(stderr_raw)
+
+    # 只给读线程很短的收尾时间：拖下去就是在等一个可能永远不来的 EOF
+    out_reader.join(0.3)
+    err_reader.join(0.3)
+    stdout = _decode_output(out_reader.snapshot())
+    stderr = _decode_output(err_reader.snapshot())
+    if timed_out:
+        partial = (stdout + stderr).strip()
         raise ToolError(
             f"command timed out after {timeout_ms}ms (process group killed); "
-            f"partial output:\n{partial}"
+            f"partial output:\n{partial or '(none)'}"
         )
-
-    stdout = _decode_output(stdout_raw)
-    stderr = _decode_output(stderr_raw)
     parts = []
     if stdout:
         parts.append(stdout.rstrip("\n"))
@@ -692,6 +825,55 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
     if proc.returncode != 0:
         raise ToolError(f"exit code {proc.returncode}\n{body}")
     return body
+
+
+def _apply_patch(args: dict[str, Any], ctx: ToolContext) -> str:
+    """卡 27：按 hunk 应用补丁；失败的文件一个字节都不写。"""
+    text = args.get("patch")
+    if not isinstance(text, str) or not text.strip():
+        raise ToolError("patch must be a non-empty string")
+    try:
+        file_patches = patches.parse(text)
+    except ValueError as exc:
+        raise ToolError(f"patch 解析失败: {exc}") from None
+    if not file_patches:
+        raise ToolError("patch 里没有任何文件段")
+
+    applied: list[str] = []
+    for file_patch in file_patches:
+        path = safe_path(ctx.workspace, file_patch.path)
+        relative = str(file_patch.path)
+        if file_patch.kind == "delete":
+            if not path.is_file():
+                raise ToolError(f"{relative}: 文件不存在，无法删除")
+            require_fresh_read(ctx, path, relative)
+            path.unlink()
+            applied.append(f"deleted {relative}")
+            continue
+        if file_patch.kind == "add":
+            if path.exists():
+                raise ToolError(f"{relative}: 文件已存在，Add File 不能覆盖")
+            content = "\n".join(hunk.new_lines for hunk in file_patch.hunks)
+            if file_patch.hunks and file_patch.hunks[-1].lines:
+                content += "\n"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content.encode("utf-8"))
+            applied.append(f"added {relative}")
+            continue
+
+        if not path.is_file():
+            raise ToolError(f"{relative}: 文件不存在")
+        require_fresh_read(ctx, path, relative)  # 卡 8 的规则同样适用
+        original = path.read_text(encoding="utf-8-sig", errors="replace")
+        try:
+            updated, hunks, fuzzy = patches.apply_to_text(original, file_patch)
+        except patches.PatchError as exc:
+            raise ToolError(f"补丁未应用（该文件未修改）：{exc}") from None
+        path.write_bytes(updated.encode("utf-8"))
+        note = "（含模糊匹配）" if fuzzy else ""
+        applied.append(f"{relative}: {hunks} hunks{note}")
+
+    return "applied:\n" + "\n".join(f"- {line}" for line in applied)
 
 
 def _todo(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -983,6 +1165,24 @@ def _register_all(registry: ToolRegistry, shell_name: str) -> None:
             },
             risk="read",
             handler=_task,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="apply_patch",
+            description=(
+                "Apply a unified-diff style patch. Format: *** Begin Patch / "
+                "*** Update File: path / @@ anchor / context / -old / +new / *** End Patch. "
+                "If any hunk does not match, that file is left untouched and the error "
+                "reports the hunk and the nearest lines."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"patch": {"type": "string"}},
+                "required": ["patch"],
+            },
+            risk="write",
+            handler=_apply_patch,
         )
     )
     registry.register(

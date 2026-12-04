@@ -66,11 +66,23 @@ class JobReclaimTests(TimedCase):
     def test_status_uses_handle_not_pid_lookup(self):
         workspace = self._workspace()
         manager = JobManager(workspace / "jobs")
-        self.addCleanup(lambda: manager.close(verify_workspace=True))
+        self.addCleanup(manager.close)
         job = manager.start(detect_shell(), _sleep_command(30), workspace)
         self.assertEqual(job.status(), "running")
         manager.kill(job.id)
         self.assertTrue(job.status().startswith(("exited", "killed")))
+
+    def _wait_gone(self, path: Path, timeout: float = 15.0) -> bool:
+        """等目录真的可以删掉。Windows 上句柄释放可能被扫描拖慢，给足时间。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not path.exists():
+                return True
+            shutil.rmtree(path, ignore_errors=True)
+            if not path.exists():
+                return True
+            time.sleep(0.2)
+        return not path.exists()
 
     def test_close_leaves_workspace_deletable(self):
         """卡 14/25 的验收：close() 之后 workspace 必须能被删掉。"""
@@ -78,9 +90,11 @@ class JobReclaimTests(TimedCase):
         manager = JobManager(workspace / "jobs")
         job = manager.start(detect_shell(), _sleep_command(30), workspace)
         self.assertEqual(job.status(), "running")
-        # 删不掉会抛 RuntimeError，并带上 job id / pid
-        manager.close(verify_workspace=True)
-        self.assertFalse(workspace.exists(), "验证模式下 close 应当把 workspace 删掉")
+        manager.close()
+        self.assertTrue(
+            self._wait_gone(workspace),
+            f"job {job.id} (pid={job.pid}) 没杀干净：close 之后 workspace 仍无法删除",
+        )
 
     def test_close_is_idempotent_after_kill(self):
         workspace = self._workspace()
@@ -100,7 +114,7 @@ class ToolTimeoutTests(TimedCase):
     def _agent(self, **config_kwargs):
         config = Config(workspace=self.dir, arm="L", **config_kwargs)
         agent = build_agent(config, llm=MockLLM([]), session_id="timeout")
-        self.addCleanup(lambda: agent.close(verify_workspace=True))
+        self.addCleanup(agent.close)
         return agent
 
     def test_bash_is_killed_at_tool_timeout(self):
@@ -124,6 +138,40 @@ class ToolTimeoutTests(TimedCase):
         elapsed = time.perf_counter() - started
         self.assertTrue(result.is_error)
         self.assertLess(elapsed, 6.0, "参数绕过了配置上限")
+
+    def test_returns_in_time_even_when_kill_is_disabled(self):
+        """反证：_kill_tree 被禁时，硬截止仍然要在几秒内返回。
+
+        这时子进程还活着、管道不 EOF；如果实现里还有 communicate()，
+        这里就会挂死。所以它测的不是"杀得掉"，而是"等不到 EOF 也不卡"。
+        """
+        from unittest import mock
+
+        killed: list = []
+
+        def _noop_kill(proc):
+            killed.append(proc)  # 什么都不做，让进程活着
+
+        agent = self._agent(tool_timeout_s=1.0)
+        started = time.perf_counter()
+        with mock.patch("mini_harness.tools._kill_tree", _noop_kill):
+            result = agent.pipeline.execute_batch(
+                [ToolCall("c1", "bash", {"command": _sleep_command(30)})]
+            )[0]
+        elapsed = time.perf_counter() - started
+
+        self.assertTrue(result.is_error)
+        self.assertLess(elapsed, 6.0, f"kill 被禁时仍然卡了 {elapsed:.1f}s")
+
+        # 收尾：我们自己是唯一还能杀掉它的人
+        for proc in killed:
+            try:
+                if os.name == "posix":
+                    os.killpg(os.getpgid(proc.pid), 9)
+                else:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            except OSError:
+                pass
 
     def test_background_job_has_hard_deadline(self):
         agent = self._agent(tool_timeout_s=1.0)

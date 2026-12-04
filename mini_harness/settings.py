@@ -50,6 +50,8 @@ class Settings:
     bash_policy: str = "workspace"
     bash_allow: list[str] = field(default_factory=list)
     bash_deny: list[str] = field(default_factory=list)
+    # 卡 31：四个时机的 hook 命令
+    hooks: dict[str, list[str]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> "Settings":
@@ -68,6 +70,11 @@ class Settings:
             bash_policy=str(raw.get("bash_policy") or "workspace"),
             bash_allow=[str(item) for item in raw.get("bash_allow", [])],
             bash_deny=[str(item) for item in raw.get("bash_deny", [])],
+            hooks={
+                str(key): [str(item) for item in value]
+                for key, value in (raw.get("hooks") or {}).items()
+                if isinstance(value, list)
+            },
         )
 
     def save(self) -> None:

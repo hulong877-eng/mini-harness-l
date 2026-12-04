@@ -47,7 +47,7 @@ python -m mini_harness --show s20261201-193316 > session.md
 |---|---|
 | 事件日志 | 只追加 JSONL；模型可见历史全部由它派生，可回放 |
 | 主循环 | turn/step 状态机；崩溃后自动补齐缺失的工具结果 |
-| 工具 | `read` `write` `edit` `grep` `ls` `glob` `bash` `bash_bg` `job_*` `todo` `ask_user` `skill` `task` |
+| 工具 | `read` `write` `edit` `apply_patch` `grep` `ls` `glob` `bash` `bash_bg` `job_*` `todo` `ask_user` `skill` `task` |
 | 读前编辑 | write/edit 前必须读过，且 `mtime+size+sha256` 未变 |
 | 审批 | fail-closed 四元组；`~/.mini-harness/settings.json` 的 deny > allow > ask；write/edit 显示 diff |
 | 上下文 | `AGENTS.md` 从 cwd 向上合并（远→近，近的覆盖）；`@path` 引用单文件 ≤64KB/轮 ≤32KB，只进本轮 |
@@ -56,6 +56,11 @@ python -m mini_harness --show s20261201-193316 > session.md
 | 执行边界 | `readonly` / `workspace` / `full` 三档；子进程清理 `*_KEY` `*_TOKEN` |
 | MCP | `.mini-harness/mcp.json` 起 stdio server，工具注册为 `mcp__<server>__<tool>` |
 | 会话检索 | SQLite FTS5；`--search` 搜历史，`--show` 导出 markdown |
+| 补丁编辑 | `apply_patch`：按 hunk 应用 unified diff，失败只回滚该文件并报行号 |
+| 大输出 | 超 30k 字符落 `<state>/spill/<call>.txt`，上下文只留头尾 2k |
+| 变更摘要 | 每轮快照对比，产出 `N files changed, +A -M`，下一轮 system 带 ≤2k diff |
+| 会话格式 | `session_meta` 版本头；老日志自动迁移，未知版本明确拒绝 |
+| hooks | `pre_tool` / `post_tool` / `session_start` / `session_end`，5s 超时不阻塞 |
 | 压缩 | 先剪枝再摘要；三步事务；收缩校验失败则回滚 |
 | 后台任务 | `bash_bg` 返回 job；输出走管道落盘；kill 杀进程组并回收 |
 | 超时 | 每轮 `max_turn_seconds` 预算；子进程工具 `tool_timeout_s` 硬截止 |
@@ -106,6 +111,10 @@ mini_harness/
   mcp.py        MCP stdio client
   session_index.py  FTS5 会话索引 + markdown 导出
   jobs.py       后台任务：管道 + 泵线程 + 硬截止 + 回收
+  patch.py      hunk 补丁解析与应用（失败整文件回滚）
+  changes.py    每轮变更快照与 diff
+  hooks.py      pre/post/session hooks
+  boundary.py   执行边界三档
   runtime.py    配置 / LLM（含 SSE 流式）/ trace
   console.py    UTF-8 输出兜底
   cli.py        run / chat / trace / note / smoke

@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-SECTION_ORDER = ("identity", "workspace_rules", "skills", "time", "tool_notes")
+SECTION_ORDER = ("identity", "workspace_rules", "skills", "changes", "time", "tool_notes")
 
 # 这份提示词会出现在每个请求的 system 里，保持短
 IDENTITY = (
@@ -23,7 +23,9 @@ IDENTITY = (
 
 TOOL_NOTES = (
     "Prefer the `ls` / `glob` / `read` tools over shell listing when exploring the repo.\n"
-    "Background jobs: start with bash_bg, read with job_output, stop with job_kill."
+    "Background jobs: start with bash_bg, read with job_output, stop with job_kill.\n"
+    "Large tool output is written to a spill file; read it back with the read tool "
+    "using offset/limit."
 )
 
 
@@ -41,6 +43,7 @@ class SystemPrompt:
         *,
         rules: str = "",
         skills: str = "",
+        changes: str = "",
         now: datetime | None = None,
         elapsed_s: float | None = None,
     ) -> str:
@@ -50,6 +53,8 @@ class SystemPrompt:
             ("workspace_rules", rules),
             # 卡 19：只放一行清单，正文靠 skill(load) 按需进上下文
             ("skills", skills),
+            # 卡 29：上一轮改了什么，给下一轮一个紧凑提示
+            ("changes", changes),
             ("time", self._time_section(now, elapsed_s)),
             ("tool_notes", self.tool_notes),
         ]

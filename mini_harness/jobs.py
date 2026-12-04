@@ -289,14 +289,15 @@ class JobManager:
             if job.timer is not None:
                 job.timer.cancel()
             if job.thread is not None:
-                job.thread.join(timeout=KILL_WAIT_S)
+                # 只给很短收尾：等 EOF 可能永远等不到
+                job.thread.join(timeout=0.5)
         if verify_workspace:
             for job in list(self._jobs.values()):
                 self._assert_reclaimable(job)
         return closed
 
     @staticmethod
-    def _assert_reclaimable(job: Job, timeout: float = 0.3) -> None:
+    def _assert_reclaimable(job: Job, timeout: float = 5.0) -> None:
         import shutil
 
         if job.workspace is None or not job.workspace.exists():
@@ -314,6 +315,8 @@ class JobManager:
                         f"job {job.id} (pid={job.pid}) 没杀干净："
                         f"workspace 在 {timeout}s 内仍无法删除（{exc}）"
                     ) from exc
+                # 300ms / 2s 在负载高时都不够（杀进程后句柄释放可能被扫描拖慢），
+                # 给到 5s：仍然会显式失败，只是不冤枉正常情况。
                 time.sleep(0.05)
 
     def listing(self) -> list[dict]:

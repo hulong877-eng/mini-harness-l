@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime, timezone
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +56,44 @@ class Block:
     tokens: int = 0
 
 
+META_VERSION = 1
+
+
+class LogFormatError(Exception):
+    """会话文件格式不被支持。宁可明确报错，也不要半懂不懂地解析。"""
+
+
+def session_meta_payload() -> dict:
+    return {"v": META_VERSION, "created_at": datetime.now(timezone.utc).isoformat()}
+
+
+def migrate_v0_to_v1(path: Path) -> bool:
+    """老日志（没有 session_meta 行）补一行头。正文一行不动，所以老日志仍可读。"""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    raw = path.read_text(encoding="utf-8-sig")
+    lines = [line for line in raw.splitlines() if line.strip()]
+    if lines:
+        try:
+            first = json.loads(lines[0])
+        except json.JSONDecodeError:
+            first = {}
+        if first.get("type") == "session_meta":
+            return False
+    meta_line = json.dumps(
+        {
+            "type": "session_meta",
+            "seq": 0,
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "payload": session_meta_payload(),
+        },
+        ensure_ascii=False,
+    )
+    path.write_text(meta_line + "\n" + raw, encoding="utf-8")
+    return True
+
+
 @dataclass
 class LogStore:
     path: Path
@@ -63,6 +102,7 @@ class LogStore:
     repaired_calls: int = 0
     _cache_seq: int = -1
     _cache_blocks: list[Block] | None = None
+    meta: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.path = Path(self.path)
@@ -70,13 +110,53 @@ class LogStore:
         if self.path.exists():
             self.events = self._load()
         else:
-            self.path.touch()
+            self.path.write_text("", encoding="utf-8")
+            self._write_meta()
         if self.repair_on_open and self.events:
             self.repaired_calls = self.repair_dangling_calls()
 
     # ---------- 读 ----------
 
+    def _write_meta(self) -> None:
+        meta = {
+            "type": "session_meta",
+            "seq": 0,
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "payload": session_meta_payload(),
+        }
+        self.meta = dict(meta["payload"])
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(meta, ensure_ascii=False) + "\n")
+
     def _load(self) -> list[Event]:
+        # 卡 30：第一行必须是 session_meta；老日志自动补，未知版本明确拒绝
+        raw_first = ""
+        with self.path.open("r", encoding="utf-8-sig") as handle:
+            for line in handle:
+                if line.strip():
+                    raw_first = line.strip()
+                    break
+        first: dict = {}
+        if raw_first:
+            try:
+                first = json.loads(raw_first)
+            except json.JSONDecodeError:
+                first = {}
+        if raw_first and first.get("type") != "session_meta":
+            migrate_v0_to_v1(self.path)
+            first = {"type": "session_meta", "payload": session_meta_payload()}
+        elif not raw_first:
+            self._write_meta()
+            first = {"type": "session_meta", "payload": session_meta_payload()}
+
+        if first.get("type") == "session_meta":
+            version = int((first.get("payload") or {}).get("v", 0) or 0)
+            if version != META_VERSION:
+                raise LogFormatError(
+                    f"不支持的会话格式版本 v={version}（本程序支持 v={META_VERSION}）：{self.path}"
+                )
+            self.meta = dict(first.get("payload") or {})
+
         events: list[Event] = []
         with self.path.open("r", encoding="utf-8-sig") as handle:
             for lineno, line in enumerate(handle, start=1):
@@ -85,6 +165,8 @@ class LogStore:
                     continue
                 try:
                     raw = json.loads(line)
+                    if raw.get("type") == "session_meta":
+                        continue  # 版本头不是模型可见事件
                     events.append(
                         Event(
                             seq=int(raw["seq"]),

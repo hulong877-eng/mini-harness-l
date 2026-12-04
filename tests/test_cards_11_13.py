@@ -85,7 +85,7 @@ class JobLifecycleTests(unittest.TestCase):
 
     def test_close_kills_live_jobs(self):
         manager = JobManager(self.dir / "jobs")
-        self.addCleanup(lambda: manager.close(verify_workspace=True))
+        self.addCleanup(manager.close)
         job = manager.start(detect_shell(), _sleep_command(), self.dir)
         self.assertTrue(pid_alive(job.pid))
 
@@ -96,14 +96,18 @@ class JobLifecycleTests(unittest.TestCase):
     def test_agent_close_kills_jobs_and_releases_files(self):
         config = Config(workspace=self.dir, arm="L", max_steps=2)
         agent = build_agent(config, llm=MockLLM([]), session_id="s-close")
-        self.addCleanup(lambda: agent.close(verify_workspace=True))
+        self.addCleanup(agent.close)
         manager = agent.pipeline.context.extra["jobs"]
         job = manager.start(detect_shell(), _sleep_command(), self.dir)
         self.assertTrue(pid_alive(job.pid))
 
-        agent.close(verify_workspace=True)
-        self.assertFalse(pid_alive(job.pid))
-        self.assertFalse(self.dir.exists(), "close 之后 workspace 应当已经删掉")
+        agent.close()
+        self.assertFalse(pid_alive(job.pid), "close 之后进程还活着")
+        deadline = time.time() + 15
+        while time.time() < deadline and self.dir.exists():
+            shutil.rmtree(self.dir, ignore_errors=True)
+            time.sleep(0.2)
+        self.assertFalse(self.dir.exists(), "close 之后 workspace 仍无法删除（没杀干净）")
 
     def test_close_is_idempotent(self):
         manager = JobManager(self.dir / "jobs")

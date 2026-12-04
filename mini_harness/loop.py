@@ -22,6 +22,8 @@ from .approval import Approval
 from .compaction import Compactor
 from .guard import RepeatGuard
 from .log import LogStore, estimate_text_tokens
+from .changes import capture, diff, render_for_system
+from .hooks import notices as hook_notices, run_hooks
 from .context import MentionTooLarge, render_attachments, resolve_mentions, write_snapshot
 from .memory import MemoryManager
 from .prompt import IDENTITY, SystemPrompt
@@ -124,6 +126,9 @@ class AgentLoop:
         self._turn_attachments = ""
         self._turn_skills = ""  # 卡 19：skill 正文只活一轮
         self._turn_subagents = []
+        # 卡 29：轮首快照，轮末对比
+        self._before = capture(self.config.workspace)
+        self._run_session_hooks("session_start")
         try:
             attachments = resolve_mentions(user_input, self.config.workspace)
         except MentionTooLarge as exc:
@@ -181,6 +186,7 @@ class AgentLoop:
             system = self.system_prompt.render(
                 rules=system_doc,
                 skills=self.skills.summary_line() if self.skills else "",
+                changes=render_for_system(getattr(self, "_last_changes", {})),
                 elapsed_s=time.perf_counter() - started,
             )
 
@@ -464,11 +470,27 @@ class AgentLoop:
             return self.memory.doc.stats().get("tokens", 0) if visible else 0
         return 0
 
+    def _run_session_hooks(self, name: str) -> None:
+        """卡 31：session_start / session_end。失败只记 notice，不影响主流程。"""
+        hooks = (self.pipeline.context.extra or {}).get("hooks") or {}
+        commands = hooks.get(name) or []
+        if not commands or name in getattr(self, "_session_hooks_done", set()):
+            return
+        self._session_hooks_done = getattr(self, "_session_hooks_done", set()) | {name}
+        outcomes = run_hooks(
+            commands,
+            {"event": name, "workspace": str(self.config.workspace)},
+            cwd=self.config.workspace,
+        )
+        for text in hook_notices(outcomes):
+            self.log.append("notice", {"text": text, "kind": "hook"})
+
     def close(self, *, verify_workspace: bool = False) -> int:
         """卡 11/22/25：收尾。杀掉存活的后台 job，关闭 MCP 子进程。
 
         verify_workspace 只给测试用：删掉 job 的 workspace 来证明进程真的没了。
         """
+        self._run_session_hooks("session_end")
         extra = self.pipeline.context.extra or {}
         mcp = extra.get("mcp")
         if mcp is not None:
@@ -525,6 +547,9 @@ class AgentLoop:
             for item in compactions
         )
 
+        changes = diff(getattr(self, "_before", None) or capture(self.config.workspace),
+                       capture(self.config.workspace))
+        self._last_changes = changes
         self.log.append("turn_end", {"turn_id": turn_id, "reason": reason, "steps": steps})
         self.tracer.summary(
             {
@@ -544,6 +569,7 @@ class AgentLoop:
                 "cache_hit": main_cached_tokens,
                 "cache_miss": max(0, main_prompt_tokens - main_cached_tokens),
                 "tokens_by_section": dict(getattr(self, "_turn_sections", {})),
+                "changes": changes,
                 "compaction_prompt_tokens": compaction_prompt_tokens,
                 "compaction_completion_tokens": compaction_completion_tokens,
                 "doc_tokens_injected": self._doc_injected_now(),

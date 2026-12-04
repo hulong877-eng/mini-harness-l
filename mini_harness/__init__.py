@@ -176,6 +176,9 @@ def build_agent(
         "asker": asker,
         "tool_timeout_s": config.tool_timeout_s,
         "mcp": mcp,
+        "spill_dir": state / "spill",
+        "hooks": settings.hooks,
+        "hook_notice": lambda text: log.append("notice", {"text": text, "kind": "hook"}),
         "skills": SkillIndex(config.workspace / "skills"),
         "skill_sink": lambda name, body: setattr(
             agent_ref[0], "_turn_skills", f"--- skill: {name} ---\n{body}"
