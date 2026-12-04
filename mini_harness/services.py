@@ -51,6 +51,7 @@ class Services:
     # 其它 provider 贡献
     jobs: Any = None
     web: Any = None
+    board: Any = None
     skills: Any = None
     mcp: Any = None
     todo_sink: Callable | None = None
@@ -322,6 +323,19 @@ class McpProvider(Provider):
     def teardown(self, s: Services) -> None:
         if s.mcp is not None:
             s.mcp.close()
+
+
+class BoardProvider(Provider):
+    name = "board"
+    provides = ("board",)
+    requires = ("pipeline",)
+
+    def contribute(self, s: Services) -> dict[str, Any]:
+        from .tasks import TaskStore
+        from .tools.providers import board as board_tools
+
+        board_tools.register(s.registry, s.shell.name if s.shell else "unknown")
+        return {"board": TaskStore(s.state_dir / "tasks")}
 
 
 class WebProvider(Provider):

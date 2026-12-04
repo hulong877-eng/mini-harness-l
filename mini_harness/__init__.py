@@ -37,6 +37,7 @@ from .runtime import (
     ToolCall,
 )
 from .services import (
+    BoardProvider,
     CoreProvider,
     FsProvider,
     HooksProvider,
@@ -64,6 +65,7 @@ PROVIDERS = [
     ShellProvider(),
     MetaProvider(),
     WebProvider(),
+    BoardProvider(),
     McpProvider(),
     HooksProvider(),
 ]

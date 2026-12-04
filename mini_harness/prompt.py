@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-SECTION_ORDER = ("identity", "workspace_rules", "skills", "changes", "time", "tool_notes")
+SECTION_ORDER = ("identity", "workspace_rules", "skills", "board", "changes", "time", "tool_notes")
 
 # 这份提示词会出现在每个请求的 system 里，保持短
 IDENTITY = (
@@ -44,6 +44,7 @@ class SystemPrompt:
         rules: str = "",
         skills: str = "",
         changes: str = "",
+        board: str = "",
         now: datetime | None = None,
         elapsed_s: float | None = None,
     ) -> str:
@@ -55,6 +56,7 @@ class SystemPrompt:
             ("skills", skills),
             # 卡 29：上一轮改了什么，给下一轮一个紧凑提示
             ("changes", changes),
+            ("board", board),
             ("time", self._time_section(now, elapsed_s)),
             ("tool_notes", self.tool_notes),
         ]

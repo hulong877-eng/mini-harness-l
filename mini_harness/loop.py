@@ -174,6 +174,7 @@ class AgentLoop:
                 rules=system_doc,
                 skills=self.skills.summary_line() if self.skills else "",
                 changes=render_for_system(getattr(self, "_last_changes", {})),
+                board=(self.services.board.board_summary() if self.services.board else ""),
                 elapsed_s=time.perf_counter() - started,
             )
 
