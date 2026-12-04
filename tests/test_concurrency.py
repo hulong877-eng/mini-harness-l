@@ -82,7 +82,7 @@ class TeamToolTests(unittest.TestCase):
             captured["max_steps"] = max_steps
             return [FakeResult(i + 1) for i in range(len(descriptions))]
 
-        self.pipeline.context.extra["team"] = factory
+        self.pipeline.context.services.team = factory
         result = self._run({"tasks": ["任务一", "任务二", "任务三"], "max_steps": 5})
 
         self.assertFalse(result.is_error, result.content)

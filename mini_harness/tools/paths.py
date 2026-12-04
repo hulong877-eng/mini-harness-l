@@ -32,7 +32,7 @@ def require_fresh_read(ctx: ToolContext, path: Path, relative: str) -> None:
     """卡 8：write/edit 前必须"读过且没变"。"""
     if not path.exists():
         return
-    receipts = (ctx.extra or {}).get("read_receipts") or {}
+    receipts = ctx.services.read_receipts or {}
     recorded = receipts.get(relative)
     if recorded is None:
         raise ToolError(

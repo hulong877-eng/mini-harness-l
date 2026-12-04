@@ -95,7 +95,7 @@ class McpTests(unittest.TestCase):
     def test_close_stops_the_server_process(self):
         config = Config(workspace=self.dir, arm="L", max_steps=2)
         agent = build_agent(config, llm=MockLLM([]), session_id="mcp4")
-        manager = agent.pipeline.context.extra["mcp"]
+        manager = agent.services.mcp
         proc = manager.servers["echo"].proc
         self.assertIsNone(proc.poll())
         agent.close()

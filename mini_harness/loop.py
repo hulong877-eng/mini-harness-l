@@ -24,6 +24,7 @@ from .guard import RepeatGuard
 from .log import LogStore, estimate_text_tokens
 from .changes import capture, diff, render_for_system
 from .hooks import notices as hook_notices, run_hooks
+from .services import Services
 from .context import MentionTooLarge, render_attachments, resolve_mentions, write_snapshot
 from .memory import MemoryManager
 from .prompt import IDENTITY, SystemPrompt
@@ -67,42 +68,28 @@ def _cached_tokens(usage: dict[str, Any] | None) -> int:
 
 
 class AgentLoop:
-    def __init__(
-        self,
-        config: Config,
-        log: LogStore,
-        llm: LLM,
-        registry: ToolRegistry,
-        pipeline: ToolPipeline,
-        approval: Approval,
-        memory: MemoryManager,
-        compactor: Compactor,
-        tracer: Tracer,
-        guard: RepeatGuard | None = None,
-        agent_key: str = "agent",
-        on_text: "Callable[[str], None] | None" = None,
-    ) -> None:
-        self.config = config
-        self.log = log
-        self.llm = llm
-        self.registry = registry
-        self.pipeline = pipeline
-        self.approval = approval
-        self.memory = memory
-        self.compactor = compactor
-        self.tracer = tracer
-        self.guard = guard or RepeatGuard()
+    def __init__(self, services: "Services", agent_key: str = "agent", on_text=None) -> None:
+        self.services = services
+        self.config = services.config
+        self.log = services.log
+        self.llm = services.model
+        self.registry = services.registry
+        self.pipeline = services.pipeline
+        self.approval = services.approval
+        self.memory = services.memory
+        self.compactor = services.compactor
+        self.tracer = services.tracer
+        self.guard = services.guard or RepeatGuard()
         self.agent_key = agent_key
-        self.on_text = on_text
-        self.skills = (pipeline.context.extra or {}).get("skills")
-        self._turn_skills = ""
+        self.on_text = on_text if on_text is not None else services.on_text
+        self.skills = services.skills
         self.system_prompt = SystemPrompt(
-            disabled=tuple(config.disabled_prompt_sections)
+            disabled=tuple(self.config.disabled_prompt_sections)
         )
         self._turn_counter = 0
         self._doc_logged = any(
             event.type == "user_message" and event.payload.get("source") == "doc"
-            for event in log.read()
+            for event in self.log.read()
         )
 
     # ---------- 对外 ----------
@@ -124,8 +111,8 @@ class AgentLoop:
             self.log.append("user_message", {"text": doc_text, "source": "doc"})
             self._doc_logged = True
         self._turn_attachments = ""
-        self._turn_skills = ""  # 卡 19：skill 正文只活一轮
-        self._turn_subagents = []
+        self.services.skills_loaded.clear()
+        self.services.subagents_run.clear()
         # 卡 29：轮首快照，轮末对比
         self._before = capture(self.config.workspace)
         self._run_session_hooks("session_start")
@@ -195,8 +182,10 @@ class AgentLoop:
             if self._turn_attachments:
                 messages.append({"role": "user", "content": self._turn_attachments})
             # 卡 19：load 过的 skill 正文只在本轮后续步骤可见
-            if getattr(self, "_turn_skills", ""):
-                messages.append({"role": "user", "content": self._turn_skills})
+            if self.services.skills_loaded:
+                messages.append(
+                    {"role": "user", "content": "\n\n".join(self.services.skills_loaded)}
+                )
             # 卡 5：把当前清单挂在历史末尾，模型每步都能看到最新状态
             current_todos = self.log.todos()
             if current_todos:
@@ -442,7 +431,7 @@ class AgentLoop:
                     "hit": cached,
                     "miss": max(0, prompt_tokens - cached) if prompt_tokens else 0,
                 },
-                "subagents": list(getattr(self, "_turn_subagents", [])),
+                "subagents": list(self.services.subagents_run),
                 "tools": [
                     {
                         "name": result.name,
@@ -472,7 +461,7 @@ class AgentLoop:
 
     def _run_session_hooks(self, name: str) -> None:
         """卡 31：session_start / session_end。失败只记 notice，不影响主流程。"""
-        hooks = (self.pipeline.context.extra or {}).get("hooks") or {}
+        hooks = self.services.hooks or {}
         commands = hooks.get(name) or []
         if not commands or name in getattr(self, "_session_hooks_done", set()):
             return
@@ -491,14 +480,11 @@ class AgentLoop:
         verify_workspace 只给测试用：删掉 job 的 workspace 来证明进程真的没了。
         """
         self._run_session_hooks("session_end")
-        extra = self.pipeline.context.extra or {}
-        mcp = extra.get("mcp")
-        if mcp is not None:
-            mcp.close()
-        jobs = extra.get("jobs")
-        if jobs is None:
+        if self.services.mcp is not None:
+            self.services.mcp.close()
+        if self.services.jobs is None:
             return 0
-        return jobs.close(verify_workspace=verify_workspace)
+        return self.services.jobs.close(verify_workspace=verify_workspace)
 
     def _abort(
         self,

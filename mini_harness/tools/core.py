@@ -29,7 +29,7 @@ def spill_text(text: str, call_id: str, ctx: ToolContext) -> str:
     """
     if len(text) <= SPILL_THRESHOLD:
         return text
-    spill_dir = (ctx.extra or {}).get("spill_dir")
+    spill_dir = ctx.services.spill_dir
     if spill_dir is None:
         return text
     directory = Path(spill_dir)
@@ -50,7 +50,7 @@ def _spill_if_large(result: ToolResult, ctx: ToolContext) -> ToolResult:
     content = result.content or ""
     if len(content) <= SPILL_THRESHOLD:
         return result
-    spill_dir = (ctx.extra or {}).get("spill_dir")
+    spill_dir = ctx.services.spill_dir
     if spill_dir is None:
         return result
     directory = Path(spill_dir)
@@ -113,11 +113,17 @@ class ToolSpec:
 @dataclass
 class ToolContext:
     workspace: Path
-    extra: dict[str, Any] | None = None
+    services: Any = None  # Services；独立管线（测试）里为 None，用 __post_init__ 兜底
+
+    def __post_init__(self) -> None:
+        if self.services is None:
+            from ..services import Services
+
+            self.services = Services()
 
     @property
     def shell(self) -> Shell | None:
-        return (self.extra or {}).get("shell")
+        return self.services.shell if self.services else None
 
 
 @dataclass
@@ -215,10 +221,9 @@ class ToolPipeline:
         self.approval = approval
         # 单一来源：registry 上记着这个工具集属于哪个 shell，pipeline 直接沿用
         self.shell = shell if shell is not None else getattr(registry, "shell", None)
-        self.context = ToolContext(
-            workspace=Path(workspace).resolve(),
-            extra={"shell": self.shell} if self.shell is not None else {},
-        )
+        self.context = ToolContext(workspace=Path(workspace).resolve())
+        # 独立管线（测试）没有完整 Services，但 shell 必须可用
+        self.context.services.shell = self.shell
         self.budgets = {**DEFAULT_BUDGETS, **(budgets or {})}
         self.log: Any = None  # 由 loop 注入，用于把 trace 落盘
 
@@ -300,8 +305,8 @@ class ToolPipeline:
                 return done(f"not approved (outcome={outcome}); operation skipped", True)
 
         # 卡 31：pre_tool hook 可以拒绝
-        hooks = (self.context.extra or {}).get("hooks") or {}
-        notice = (self.context.extra or {}).get("hook_notice")
+        hooks = self.context.services.hooks or {}
+        notice = self.context.services.hook_notice
         if hooks.get("pre_tool"):
             outcomes = run_hooks(
                 hooks["pre_tool"],

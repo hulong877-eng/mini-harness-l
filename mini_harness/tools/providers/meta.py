@@ -30,14 +30,14 @@ def _team(args: dict[str, Any], ctx: ToolContext) -> str:
     if len(descriptions) > 8:
         raise ToolError("at most 8 tasks at a time; split them into batches")
 
-    factory = (ctx.extra or {}).get("team")
+    factory = ctx.services.team
     if factory is None:
         raise ToolError("team execution is not available in this workspace")
     max_steps = int(args.get("max_steps") or 12)
     max_steps = max(1, min(max_steps, 40))
 
     results = factory(descriptions, max_steps)
-    sink = (ctx.extra or {}).get("subagent_sink")
+    sink = ctx.services.subagent_sink
 
     blocks: list[str] = []
     failed = 0
@@ -64,14 +64,14 @@ def _task(args: dict[str, Any], ctx: ToolContext) -> str:
     description = args.get("description")
     if not isinstance(description, str) or not description.strip():
         raise ToolError("description must be a non-empty string")
-    factory = (ctx.extra or {}).get("subagent")
+    factory = ctx.services.subagent
     if factory is None:
         raise ToolError("subagents are not available in this workspace")
     max_steps = int(args.get("max_steps") or 12)
     max_steps = max(1, min(max_steps, 40))
 
     result = factory(description, max_steps)
-    sink = (ctx.extra or {}).get("subagent_sink")
+    sink = ctx.services.subagent_sink
     if sink is not None:
         sink(result)
     if result.error:
@@ -84,7 +84,7 @@ def _task(args: dict[str, Any], ctx: ToolContext) -> str:
 
 def _skill(args: dict[str, Any], ctx: ToolContext) -> str:
     """卡 19：list 只给 name+description；load 交给本轮上下文（不进历史）。"""
-    index = (ctx.extra or {}).get("skills")
+    index = ctx.services.skills
     if index is None:
         raise ToolError("skills are not available in this workspace")
     action = str(args.get("action") or "list")
@@ -105,7 +105,7 @@ def _skill(args: dict[str, Any], ctx: ToolContext) -> str:
         raise ToolError(f"unknown skill {name!r}; available: {available}") from None
     except ValueError as exc:
         raise ToolError(str(exc)) from None
-    sink = (ctx.extra or {}).get("skill_sink")
+    sink = ctx.services.skill_sink
     if sink is not None:
         sink(name, body)
     return f"loaded skill {name} ({len(body)} chars); its content is now in context"
@@ -119,7 +119,7 @@ def _ask_user(args: dict[str, Any], ctx: ToolContext) -> str:
     options = args.get("options") or []
     if not isinstance(options, list):
         raise ToolError("options must be a list of strings")
-    asker = (ctx.extra or {}).get("asker")
+    asker = ctx.services.asker
     if asker is None:
         return (
             "unavailable: no interactive channel in this mode "
@@ -148,7 +148,7 @@ def _todo(args: dict[str, Any], ctx: ToolContext) -> str:
         if status not in TODO_STATUSES:
             raise ToolError(f"status must be one of {TODO_STATUSES}, got {status!r}")
         items.append({"text": text_value, "status": status})
-    sink = (ctx.extra or {}).get("todo_sink")
+    sink = ctx.services.todo_sink
     if sink is None:
         raise ToolError("todo is not available in this workspace")
     sink(items)  # 写进事件日志，回放时能重建

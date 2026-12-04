@@ -82,7 +82,7 @@ class SpillTests(unittest.TestCase):
         self.assertIn("output spilled", result.content)
         self.assertLess(len(result.content), 6000, "上下文里只该留头尾")
 
-        spill = agent.pipeline.context.extra["spill_dir"] / "c1.txt"
+        spill = agent.services.spill_dir / "c1.txt"
         self.assertTrue(spill.is_file(), "全文应当落盘")
         self.assertGreater(spill.stat().st_size, 400_000)
         self.assertIn(str(spill), result.content)
@@ -98,7 +98,7 @@ class SpillTests(unittest.TestCase):
         agent.pipeline.execute_batch(
             [ToolCall("c1", "bash", {"command": 'python -c "print(\'y\' * 500000)"'})]
         )
-        spill_dir = agent.pipeline.context.extra["spill_dir"]
+        spill_dir = agent.services.spill_dir
         agent.close()
         self.assertTrue(spill_dir.is_dir(), "close 不该删 spill 目录")
 

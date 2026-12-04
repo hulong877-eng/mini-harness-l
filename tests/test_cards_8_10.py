@@ -23,7 +23,7 @@ def make_pipeline(workspace: Path) -> ToolPipeline:
     log = LogStore(workspace / ".mini-harness" / "s.jsonl")
     approval = Approval(log=log, answerers=[AutoApprove()], policy="ask")
     pipeline = ToolPipeline(default_registry(detect_shell()), approval, workspace)
-    pipeline.context.extra = {**(pipeline.context.extra or {}), "jobs": JobManager(workspace / ".mini-harness" / "jobs")}
+    pipeline.context.services.jobs = JobManager(workspace / ".mini-harness" / "jobs")
     return pipeline
 
 
@@ -35,7 +35,7 @@ class ReadBeforeEditTests(unittest.TestCase):
         self.addCleanup(lambda: rmtree_retry(self.dir))
         self.pipeline = make_pipeline(self.dir)
         # LIFO：close 后注册 => 先执行 close，再删目录
-        self.addCleanup(lambda: self.pipeline.context.extra["jobs"].close(verify_workspace=True))
+        self.addCleanup(lambda: self.pipeline.context.services.jobs.close(verify_workspace=True))
 
     def _run(self, name, arguments):
         return self.pipeline.execute_batch([ToolCall("c1", name, arguments)])[0]

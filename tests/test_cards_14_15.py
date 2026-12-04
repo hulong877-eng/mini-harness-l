@@ -175,7 +175,7 @@ class ToolTimeoutTests(TimedCase):
 
     def test_background_job_has_hard_deadline(self):
         agent = self._agent(tool_timeout_s=1.0)
-        manager = agent.pipeline.context.extra["jobs"]
+        manager = agent.services.jobs
         job = manager.start(detect_shell(), _sleep_command(999), self.dir, timeout_s=0.5)
         deadline = time.time() + 5
         while time.time() < deadline and job.status() == "running":

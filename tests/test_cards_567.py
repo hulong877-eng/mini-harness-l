@@ -19,7 +19,9 @@ def make_pipeline(workspace: Path, extra: dict | None = None) -> ToolPipeline:
     log = LogStore(workspace / ".mini-harness" / "s.jsonl")
     approval = Approval(log=log, answerers=[AutoApprove()], policy="ask")
     pipeline = ToolPipeline(default_registry(detect_shell()), approval, workspace)
-    pipeline.context.extra = {**(pipeline.context.extra or {}), **(extra or {})}
+    if extra:
+        for key, value in extra.items():
+            setattr(pipeline.context.services, key, value)
     return pipeline
 
 

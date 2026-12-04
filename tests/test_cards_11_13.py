@@ -67,14 +67,26 @@ class AskUserTests(unittest.TestCase):
         agent.close()
 
 
-def _sleep_command(seconds: int = 30) -> str:
-    """按当前 shell 构造 sleep 命令（PowerShell 需要 & 前缀）。"""
+def _sleep_command(seconds: int = 30, marker: Path | None = None) -> str:
     shell = detect_shell()
-    exe = sys.executable
-    code = f"import time; time.sleep({seconds})"
+    code = f"import time,pathlib; pathlib.Path(r'{marker}').write_text('ok', encoding='utf-8'); time.sleep({seconds})"
     if shell.name in {"powershell", "pwsh"}:
-        return f'& "{exe}" -c "{code}"'
-    return f'"{exe}" -c "{code}"'
+        return f'& "{sys.executable}" -c "{code}"'
+    return f'"{sys.executable}" -c "{code}"'
+
+
+def _wait_marker(marker: Path, timeout: float = 10.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline and not marker.exists():
+        time.sleep(0.05)
+    return marker.exists()
+
+
+def _wait_dead(pid: int, timeout: float = 10.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline and pid_alive(pid):
+        time.sleep(0.1)
+    return not pid_alive(pid)
 
 
 class JobLifecycleTests(unittest.TestCase):
@@ -86,23 +98,27 @@ class JobLifecycleTests(unittest.TestCase):
     def test_close_kills_live_jobs(self):
         manager = JobManager(self.dir / "jobs")
         self.addCleanup(manager.close)
-        job = manager.start(detect_shell(), _sleep_command(), self.dir)
+        marker = self.dir / "ready.txt"
+        job = manager.start(detect_shell(), _sleep_command(30, marker), self.dir)
         self.assertTrue(pid_alive(job.pid))
+        self.assertTrue(_wait_marker(marker), "子进程没在 10s 内启动")
 
         closed = manager.close()
         self.assertEqual(closed, 1)
-        self.assertFalse(pid_alive(job.pid), "close() 之后进程还活着")
+        self.assertTrue(_wait_dead(job.pid), "close() 之后进程没在 10s 内消失")
 
     def test_agent_close_kills_jobs_and_releases_files(self):
         config = Config(workspace=self.dir, arm="L", max_steps=2)
         agent = build_agent(config, llm=MockLLM([]), session_id="s-close")
         self.addCleanup(agent.close)
-        manager = agent.pipeline.context.extra["jobs"]
-        job = manager.start(detect_shell(), _sleep_command(), self.dir)
+        manager = agent.services.jobs
+        marker = self.dir / "ready.txt"
+        job = manager.start(detect_shell(), _sleep_command(30, marker), self.dir)
         self.assertTrue(pid_alive(job.pid))
+        self.assertTrue(_wait_marker(marker), "子进程没在 10s 内启动")
 
         agent.close()
-        self.assertFalse(pid_alive(job.pid), "close 之后进程还活着")
+        self.assertTrue(_wait_dead(job.pid), "close 之后进程没在 10s 内消失")
         deadline = time.time() + 15
         while time.time() < deadline and self.dir.exists():
             shutil.rmtree(self.dir, ignore_errors=True)

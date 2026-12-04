@@ -42,7 +42,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 def _jobs(ctx: ToolContext):
-    manager = (ctx.extra or {}).get("jobs")
+    manager = ctx.services.jobs
     if manager is None:
         raise ToolError("background jobs are not available in this workspace")
     return manager
@@ -58,7 +58,7 @@ def _bash_bg(args: dict[str, Any], ctx: ToolContext) -> str:
     hint = shell_hint(shell, command)
     if hint is not None:
         raise ToolError(hint)
-    timeout_s = float((ctx.extra or {}).get("tool_timeout_s") or 120.0)
+    timeout_s = float(ctx.services.tool_timeout_s or 120.0)
     job = _jobs(ctx).start(shell, command, ctx.workspace, timeout_s=timeout_s)
     return f"started {job.id} pid={job.pid} log=jobs/{job.log_path.name}"
 
@@ -142,7 +142,7 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
         raise ToolError(hint)
 
     # 卡 15/25：硬截止来自配置，模型给的 timeout_ms 只能往小调
-    ceiling = float((ctx.extra or {}).get("tool_timeout_s") or 120.0)
+    ceiling = float(ctx.services.tool_timeout_s or 120.0)
     timeout_ms = min(int(args.get("timeout_ms") or ceiling * 1000), int(ceiling * 1000))
     timeout_s = max(0.1, timeout_ms / 1000.0)
 
