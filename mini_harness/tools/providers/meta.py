@@ -133,6 +133,17 @@ def _ask_user(args: dict[str, Any], ctx: ToolContext) -> str:
         return "unavailable: the user did not answer"
     return f"user answered: {answer}"
 
+def _goal_complete(args: dict[str, Any], ctx: ToolContext) -> str:
+    """模型主动声明目标完成：没有任务板时也能干净收尾。"""
+    goal = ctx.services.goal
+    if goal is None:
+        raise ToolError("no active goal")
+    summary = str(args.get("summary") or "").strip()
+    goal.completed = True
+    goal.completed_summary = summary
+    return f"goal marked complete: {summary or '(no summary)'}"
+
+
 def _todo(args: dict[str, Any], ctx: ToolContext) -> str:
     raw = args.get("items")
     if not isinstance(raw, list) or not raw:
@@ -183,6 +194,22 @@ def register(registry, shell_name: str) -> None:
             },
             risk="read",
             handler=_todo,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="goal_complete",
+            description=(
+                "Declare the current goal finished. Use it when the goal is met but "
+                "there is no task board, or when no further file changes are needed."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"summary": {"type": "string"}},
+                "required": [],
+            },
+            risk="read",
+            handler=_goal_complete,
         )
     )
     registry.register(

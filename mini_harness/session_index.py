@@ -227,10 +227,13 @@ def export_markdown(log_path: Path) -> str:
             if calls:
                 lines.append("")
         elif kind == "tool_result":
-            status = "错误" if payload.get("is_error") else "成功"
-            first = str(payload.get("content") or "").splitlines()
-            head = first[0][:160] if first else ""
-            lines.append(f"> 工具 `{payload.get('name')}` {status}：{head}")
+            name = payload.get("name")
+            content = str(payload.get("content") or "")
+            head = [line[:160] for line in content.splitlines()[:3]]
+            if payload.get("is_error"):
+                lines.append(f"- {name} (ERR): " + (" / ".join(head) if head else "(no output)"))
+            else:
+                lines.append(f"- {name}: " + (" / ".join(head) if head else "(no output)"))
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 

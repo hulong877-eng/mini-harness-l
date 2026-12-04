@@ -148,6 +148,31 @@ class IntentRecoveryTests(unittest.TestCase):
         content = [e for e in reopened.read() if e.type == "tool_result"][0].payload["content"]
         self.assertIn("git status", content)
 
+    def test_relative_target_resolves_against_workspace_not_cwd(self):
+        """真实 bug：相对路径按进程 cwd 解析，会在 --workspace ../proj 时误报。"""
+        target = self.dir / "a.txt"
+        target.write_text("same\n", encoding="utf-8")
+        before = hashlib.sha256(target.read_bytes()).hexdigest()
+        self.log.append(
+            "assistant_message",
+            {"text": "", "tool_calls": [{"call_id": "c1", "name": "write", "arguments": {}}]},
+        )
+        # 故意写相对路径（生产里是绝对路径，但这里要验证兜底）
+        self.log.append(
+            "tool_intent",
+            {"call_id": "c1", "name": "write", "targets": {"a.txt": before}},
+        )
+        import os
+
+        cwd = os.getcwd()
+        try:
+            os.chdir(Path(tempfile.mkdtemp()))  # 切到无关目录
+            reopened = LogStore(self.log.path, workspace=self.dir)
+            content = [e for e in reopened.read() if e.type == "tool_result"][0].payload["content"]
+            self.assertIn("unchanged", content, "文件没变，不该误报 may have applied")
+        finally:
+            os.chdir(cwd)
+
     def test_pending_intents_survive_repair(self):
         target = self.dir / "c.txt"
         target.write_text("before\n", encoding="utf-8")

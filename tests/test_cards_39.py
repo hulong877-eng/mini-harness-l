@@ -45,11 +45,26 @@ class GoalLoopTests(unittest.TestCase):
         self.assertLessEqual(result.goal.rounds, 3)
         self.assertTrue(agent.services.board.all_done())
 
-    def test_impossible_goal_stalls(self):
-        agent = self._agent([LLMResponse(text="我做不到"), LLMResponse(text="还是做不到")])
-        result = agent.run_goal(GoalState(objective="不可能完成", max_rounds=5))
+    def test_impossible_goal_stalls_after_four_rounds(self):
+        agent = self._agent([LLMResponse(text="做不到") for _ in range(6)])
+        result = agent.run_goal(GoalState(objective="不可能完成", max_rounds=10))
         self.assertEqual(result.reason, "stalled")
-        self.assertEqual(result.goal.rounds, 2, "连续 2 轮无变化就该停")
+        self.assertEqual(result.goal.rounds, 4, "连续 4 轮无变化才终止")
+        hints = [e for e in agent.log.read() if e.type == "notice" and e.payload.get("kind") == "goal_stalled_hint"]
+        self.assertEqual(len(hints), 1, "第 2 轮应当有一次提醒，且只提醒一次")
+
+    def test_goal_complete_tool_ends_loop_without_board(self):
+        agent = self._agent(
+            [
+                LLMResponse(
+                    tool_calls=[ToolCall("c1", "goal_complete", {"summary": "分析完成"})]
+                ),
+                LLMResponse(text="结论：仓库结构清晰"),
+            ]
+        )
+        result = agent.run_goal(GoalState(objective="分析这个仓库", max_rounds=5))
+        self.assertEqual(result.reason, "goal_met")
+        self.assertEqual(result.goal.rounds, 1)
 
     def test_token_budget_stops(self):
         agent = self._agent([LLMResponse(text="继续"), LLMResponse(text="继续")])

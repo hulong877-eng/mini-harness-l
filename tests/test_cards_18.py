@@ -110,6 +110,31 @@ class SessionSearchTests(unittest.TestCase):
         self.assertLess(elapsed_ms, 200, f"搜索太慢：{elapsed_ms:.1f}ms")
 
 
+class ExportErrorTests(unittest.TestCase):
+    def test_error_output_is_rendered_with_err_marker(self):
+        from mini_harness.session_index import export_markdown
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "s1" / "session.jsonl"
+            log.parent.mkdir(parents=True)
+            events = [
+                {"type": "user_message", "payload": {"text": "跑测试", "source": "user"}},
+                {
+                    "type": "assistant_message",
+                    "payload": {"text": "", "tool_calls": [{"name": "bash", "arguments": {}}]},
+                },
+                {
+                    "type": "tool_result",
+                    "payload": {"name": "bash", "content": "line1\nline2\nline3\nline4", "is_error": True},
+                },
+            ]
+            log.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n", encoding="utf-8")
+            text = export_markdown(log)
+            self.assertIn("bash (ERR):", text)
+            self.assertIn("line1", text)
+            self.assertNotIn("line4", text, "只保留前 3 行")
+
+
 class ExportTests(unittest.TestCase):
     def test_export_markdown_has_roles_and_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,8 +151,8 @@ class ExportTests(unittest.TestCase):
             self.assertIn("# 会话 s1", text)
             self.assertIn("## 用户", text)
             self.assertIn("## 助手", text)
-            self.assertIn("`read`", text)
-            self.assertIn("成功", text)
+            self.assertIn("- read:", text)
+            self.assertIn("第一行", text)
 
 
 if __name__ == "__main__":

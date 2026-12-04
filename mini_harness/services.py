@@ -53,6 +53,7 @@ class Services:
     web: Any = None
     board: Any = None
     plan: Any = None
+    goal: Any = None
     skills: Any = None
     mcp: Any = None
     todo_sink: Callable | None = None
@@ -194,7 +195,7 @@ class CoreProvider(Provider):
         state.mkdir(parents=True, exist_ok=True)
 
         shell = detect_shell()
-        log = LogStore(state / "session.jsonl")
+        log = LogStore(state / "session.jsonl", workspace=Path(s.workspace))
         registry = ToolRegistry(shell)
         settings = Settings.load(s.config.settings_path)
         answerer = s.answerer or AutoApprove()

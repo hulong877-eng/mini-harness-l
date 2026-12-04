@@ -99,6 +99,46 @@ class WebProviderTests(unittest.TestCase):
         self.assertTrue(self.provider.available())
 
 
+class RateLimitTests(unittest.TestCase):
+    def test_second_request_waits_for_the_bucket(self):
+        MockWebHandler.status = 200
+        MockWebHandler.response = {"results": []}
+        MockWebHandler.requests = []
+        slept: list[float] = []
+        now = [100.0]
+
+        def clock():
+            return now[0]
+
+        def sleep(seconds):
+            slept.append(round(seconds, 3))
+            now[0] += seconds
+
+        server = MockWebServer()
+        try:
+            provider = DeepSeekWebProvider(server.base_url, "sk-test", clock=clock, sleep=sleep)
+            MockWebHandler.response = {"results": []}
+            provider.search(["a"], count=1)
+            provider.search(["b"], count=1)
+        finally:
+            server.stop()
+        self.assertEqual(len(slept), 1, "第二次请求应当等待 1s 令牌")
+        self.assertAlmostEqual(slept[0], 1.0, places=2)
+
+    def test_429_is_reported_as_rate_limited(self):
+        MockWebHandler.requests = []
+        server = MockWebServer()
+        try:
+            MockWebHandler.status = 429
+            MockWebHandler.response = {"error": "slow down"}
+            provider = DeepSeekWebProvider(server.base_url, "sk-test", sleep=lambda s: None)
+            with self.assertRaises(Exception) as caught:
+                provider.search(["q"], count=1)
+            self.assertIn("rate limited", str(caught.exception))
+        finally:
+            server.stop()
+
+
 class WebToolTests(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="mh-web-"))

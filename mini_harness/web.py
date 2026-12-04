@@ -30,11 +30,21 @@ class DeepSeekWebProvider:
     失败不重试：搜索重试没意义，错误原样返回给模型。
     """
 
-    def __init__(self, base_url: str = "https://api.deepseek.com/v1", api_key: str = "") -> None:
+    def __init__(
+        self,
+        base_url: str = "https://api.deepseek.com/v1",
+        api_key: str = "",
+        *,
+        clock=time.monotonic,
+        sleep=time.sleep,
+    ) -> None:
         self.base_url = (base_url or "https://api.deepseek.com/v1").rstrip("/")
         self.api_key = api_key
         self._lock = threading.Lock()
         self._last_request = 0.0
+        # 可注入的时钟，测试限流时不用真的 sleep
+        self._clock = clock
+        self._sleep = sleep
 
     def available(self) -> bool:
         return bool(self.api_key)
@@ -42,10 +52,10 @@ class DeepSeekWebProvider:
     def _post(self, path: str, payload: dict, timeout: float) -> dict:
         with self._lock:
             # 1 req/s 限流：两次请求之间至少隔 1s
-            elapsed = time.monotonic() - self._last_request
+            elapsed = self._clock() - self._last_request
             if elapsed < 1.0:
-                time.sleep(1.0 - elapsed)
-            self._last_request = time.monotonic()
+                self._sleep(1.0 - elapsed)
+            self._last_request = self._clock()
 
             request = urllib.request.Request(
                 f"{self.base_url}{path}",
@@ -62,6 +72,11 @@ class DeepSeekWebProvider:
                     return json.loads(response.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", errors="replace")
+                if exc.code == 429:
+                    # 限流：明确告诉模型"稍后再试"，不自动重试（重试只会更糟）
+                    raise WebProviderError(
+                        f"rate limited (429), retry later: {body[:300]}"
+                    ) from exc
                 raise WebProviderError(f"HTTP {exc.code}: {body[:400]}") from exc
             except (urllib.error.URLError, TimeoutError) as exc:
                 raise WebProviderError(f"request failed: {exc}") from exc

@@ -21,6 +21,9 @@ class GoalState:
     rounds: int = 0
     used_tokens: int = 0
     reason: str = ""
+    # 模型主动声明完成（没有任务板时唯一的干净收尾方式）
+    completed: bool = False
+    completed_summary: str = ""
 
     def add_usage(self, tokens: int) -> None:
         self.used_tokens += max(0, int(tokens or 0))

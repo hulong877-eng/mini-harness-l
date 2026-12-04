@@ -570,14 +570,19 @@ class AgentLoop:
     # ---------- 卡 39：goal loop ----------
 
     def _default_goal_met(self) -> bool:
+        goal = getattr(self.services, "goal", None)
+        if goal is not None and getattr(goal, "completed", False):
+            return True
         board = getattr(self.services, "board", None)
         return bool(board is not None and board.all_done())
 
     def run_goal(self, goal: GoalState | str, evaluator=None, progress=None) -> GoalResult:
         """反复 run_turn 直到达成/超预算/停滞。evaluator 可选，默认看任务板。"""
         state = goal if isinstance(goal, GoalState) else GoalState(objective=str(goal))
+        self.services.goal = state
         result = GoalResult(goal=state)
         no_change = 0
+        warned = False
         while True:
             turn = self.run_turn(state.objective)
             state.rounds += 1
@@ -597,7 +602,19 @@ class AgentLoop:
             if state.rounds >= state.max_rounds or state.used_tokens >= state.token_budget:
                 state.reason = "budget"
                 return result
-            if no_change >= 2:
+            # stalled 先降级为提醒：只读目标（比如"分析这个仓库"）靠结论收尾，
+            # 不该在 2 轮时就被判死；连续 4 轮无变化才终止。
+            if no_change == 2 and not warned:
+                warned = True
+                self.log.append(
+                    "notice",
+                    {
+                        "text": "连续 2 轮 workspace 无变化：请给出计划或结论；"
+                        "若本轮确实没有文件改动，用 goal_complete 显式声明完成。",
+                        "kind": "goal_stalled_hint",
+                    },
+                )
+            if no_change >= 4:
                 state.reason = "stalled"
                 return result
             if progress is not None:

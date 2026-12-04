@@ -105,6 +105,7 @@ class LogStore:
     _cache_blocks: list[Block] | None = None
     meta: dict = field(default_factory=dict)
     pending_intents: list[dict] = field(default_factory=list)
+    workspace: Path | None = None
 
     def __post_init__(self) -> None:
         self.path = Path(self.path)
@@ -117,7 +118,7 @@ class LogStore:
         if self.repair_on_open and self.events:
             # P1-2：必须先算 intent 再补结果。反过来的话 repair 已经给每个
             # call_id 补了一条 tool_result，resume_from_intents 就永远返回空。
-            self.pending_intents = self.resume_from_intents()
+            self.pending_intents = self.resume_from_intents(self.workspace)
             self.repaired_calls = self.repair_dangling_calls()
 
     # ---------- 读 ----------
@@ -393,10 +394,11 @@ class LogStore:
                 latest = [dict(item) for item in event.payload["items"]]
         return latest
 
-    def resume_from_intents(self) -> list[dict]:
+    def resume_from_intents(self, workspace: Path | None = None) -> list[dict]:
         """卡 36：找出"有 intent 无 result"的调用，并判断副作用是否已经发生。"""
         results = {e.payload.get("call_id") for e in self.events if e.type == "tool_result"}
         out: list[dict] = []
+        root = Path(workspace) if workspace is not None else self.workspace
         for event in self.events:
             if event.type != "tool_intent":
                 continue
@@ -407,7 +409,11 @@ class LogStore:
             changed: list[str] = []
             for path_str, before_sha in targets.items():
                 current = None
+                # 相对路径必须按 workspace 解析：按进程 cwd 解析会在
+                # "--workspace ../proj" 这类场景下把"没变"误报成"可能已改"。
                 candidate = Path(path_str)
+                if not candidate.is_absolute() and root is not None:
+                    candidate = Path(root) / candidate
                 if candidate.is_file():
                     current = hashlib.sha256(candidate.read_bytes()).hexdigest()
                 if current != before_sha:
