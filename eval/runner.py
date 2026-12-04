@@ -55,7 +55,10 @@ def load_tasks(path: Path = DEFAULT_TASKS) -> list[dict]:
     tasks = _load_document(path)["tasks"]
     seen: set[str] = set()
     for task in tasks:
-        for key in ("id", "category", "prompt", "setup", "functional"):
+        has_setup = "setup" in task or "setup_from" in task
+        if not has_setup:
+            raise ValueError(f"task {task.get('id')!r} missing setup/setup_from")
+        for key in ("id", "category", "prompt", "functional"):
             if key not in task:
                 raise ValueError(f"task {task.get('id')!r} missing field {key}")
         if task["id"] in seen:
@@ -66,6 +69,16 @@ def load_tasks(path: Path = DEFAULT_TASKS) -> list[dict]:
 
 def tasks_fingerprint(path: Path = DEFAULT_TASKS) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def setup_of(task: dict) -> dict[str, str]:
+    """任务的初始文件：显式 setup，或由 setup_from 确定性生成。"""
+    setup = task.get("setup")
+    if setup is not None:
+        return setup
+    from .generate import expand
+
+    return expand(task["setup_from"])
 
 
 def materialize(workspace: Path, setup: dict[str, str], shared_doc: str | None = None) -> None:
@@ -195,7 +208,7 @@ def run_one(
     if state_dir.exists():
         shutil.rmtree(state_dir, ignore_errors=True)
     try:
-        materialize(workspace, task["setup"])
+        materialize(workspace, setup_of(task))
         if config.doc_mode == "none":
             (workspace / "AGENTS.md").unlink(missing_ok=True)
         config.workspace = workspace

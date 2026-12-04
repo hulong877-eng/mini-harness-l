@@ -15,7 +15,7 @@ from pathlib import Path
 
 from eval import checks
 from eval.report import load_records, summarize
-from eval.runner import load_shared_doc, load_tasks, materialize, run_check, run_one
+from eval.runner import load_shared_doc, load_tasks, materialize, run_check, run_one, setup_of
 from mini_harness.memory import DocStore
 
 TASKS = load_tasks()
@@ -28,7 +28,7 @@ class TaskSetContract(unittest.TestCase):
         for task in TASKS:
             with tempfile.TemporaryDirectory() as tmp:
                 workspace = Path(tmp)
-                materialize(workspace, task["setup"])
+                materialize(workspace, setup_of(task))
                 loaded = DocStore(workspace).load()
                 self.assertTrue(loaded.strip(), task["id"] + " 没有共享约定")
                 self.assertIn("httpx", loaded, task["id"])
@@ -42,7 +42,7 @@ class TaskSetContract(unittest.TestCase):
         for task in TASKS:
             with tempfile.TemporaryDirectory() as tmp:
                 workspace = Path(tmp)
-                materialize(workspace, task["setup"])
+                materialize(workspace, setup_of(task))
                 functional, _ = run_check(workspace, checks.resolve(task.get("functional")))
                 convention, _ = run_check(workspace, checks.resolve(task.get("convention")))
                 self.assertIs(functional, False, f"{task['id']} functional 免费过关")
@@ -55,7 +55,7 @@ class ScorerContract(unittest.TestCase):
         source = checks.resolve(task["convention"])
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
-            materialize(workspace, task["setup"])
+            materialize(workspace, setup_of(task))
             baseline, _ = run_check(workspace, source)
             (workspace / "ast.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
             hijacked, _ = run_check(workspace, source)
