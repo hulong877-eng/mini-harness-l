@@ -93,6 +93,28 @@ class AgentLoop:
             for event in self.log.read()
         )
         self._recover_plan()
+        self._resume_intents()
+
+    def _resume_intents(self) -> None:
+        """卡 36：崩溃前有 intent 没 result 的调用，明确列出"可能已生效"。"""
+        try:
+            pending = self.log.resume_from_intents()
+        except Exception:  # noqa: BLE001
+            return
+        if not pending:
+            return
+        lines = []
+        for item in pending:
+            if item["changed"]:
+                lines.append(f"{item['name']}({item['call_id']}) 可能已修改: {', '.join(item['changed'])}")
+            elif item["targets"]:
+                lines.append(f"{item['name']}({item['call_id']}) 目标文件未变")
+            else:
+                lines.append(f"{item['name']}({item['call_id']}) 无法确认，建议 git status")
+        self.log.append(
+            "notice",
+            {"text": "崩溃前有未完成的工具调用:\n" + "\n".join(lines), "kind": "resume_intents"},
+        )
 
     def _recover_plan(self) -> None:
         """卡 35：日志里 draft 没有 approved -> 回到 awaiting（重启后仍然只读）。"""

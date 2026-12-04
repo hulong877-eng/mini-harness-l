@@ -33,6 +33,7 @@ EVENT_TYPES: tuple[str, ...] = (
     "deliverable",
     "plan_draft",
     "plan_approved",
+    "tool_intent",
 )
 
 # 每种类型的必填键。键必须在，值可为 None。
@@ -60,6 +61,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "deliverable": ("files", "note"),
     "plan_draft": ("goal",),
     "plan_approved": (),
+    "tool_intent": ("call_id", "name"),
 }
 
 

@@ -14,6 +14,7 @@ tool_call。DSH 的做法是"在失败步骤里记录缺失的工具结果"—�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from datetime import datetime, timezone
@@ -371,6 +372,35 @@ class LogStore:
             if event.type == "todo_update":
                 latest = [dict(item) for item in event.payload["items"]]
         return latest
+
+    def resume_from_intents(self) -> list[dict]:
+        """卡 36：找出"有 intent 无 result"的调用，并判断副作用是否已经发生。"""
+        results = {e.payload.get("call_id") for e in self.events if e.type == "tool_result"}
+        out: list[dict] = []
+        for event in self.events:
+            if event.type != "tool_intent":
+                continue
+            call_id = event.payload.get("call_id")
+            if call_id in results:
+                continue
+            targets = event.payload.get("targets") or {}
+            changed: list[str] = []
+            for path_str, before_sha in targets.items():
+                current = None
+                candidate = Path(path_str)
+                if candidate.is_file():
+                    current = hashlib.sha256(candidate.read_bytes()).hexdigest()
+                if current != before_sha:
+                    changed.append(path_str)
+            out.append(
+                {
+                    "call_id": call_id,
+                    "name": event.payload.get("name"),
+                    "targets": list(targets),
+                    "changed": changed,
+                }
+            )
+        return out
 
     def surface_seqs(self) -> list[int]:
         return [seq for block in self.derive_blocks() for seq in block.seqs]

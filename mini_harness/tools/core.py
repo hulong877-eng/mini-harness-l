@@ -99,6 +99,11 @@ DEFAULT_BUDGETS = {
     "edit": 2_000,
 }
 
+SIDE_EFFECT_TOOLS = {
+    "write", "edit", "apply_patch", "bash", "bash_bg", "job_kill", "present", "board",
+}
+
+
 class ToolError(Exception):
     """预期的工具失败：转成 is_error=True 的结果返回给模型，不向上抛。"""
 
@@ -271,6 +276,22 @@ class ToolPipeline:
 
     # ---------- 单个 ----------
 
+    def _intent_targets(self, name: str, arguments: dict[str, Any]) -> dict[str, str]:
+        if name not in {"write", "edit", "apply_patch"}:
+            return {}
+        from .paths import fingerprint, safe_path
+
+        raw = (arguments or {}).get("path")
+        if not isinstance(raw, str) or not raw:
+            return {}
+        try:
+            path = safe_path(self.context.workspace, raw)
+        except Exception:  # noqa: BLE001
+            return {}
+        if not path.is_file():
+            return {}
+        return {str(path): fingerprint(path)["sha256"]}
+
     def _execute_one(self, call: ToolCall, agent_key: str) -> ToolResult:
         started = time.perf_counter()
 
@@ -327,6 +348,19 @@ class ToolPipeline:
             blocked = blocking_reason(outcomes)
             if blocked is not None:
                 return done(f"rejected by hook: {blocked}", True)
+
+        # 卡 36：副作用前写 intent（含目标文件当前 hash），崩溃后可判断"是否已生效"
+        if spec.name in SIDE_EFFECT_TOOLS:
+            log = self.context.services.log
+            if log is not None:
+                log.append(
+                    "tool_intent",
+                    {
+                        "call_id": call.call_id,
+                        "name": spec.name,
+                        "targets": self._intent_targets(spec.name, call.arguments),
+                    },
+                )
 
         # ② 执行 + 异常收敛
         try:
