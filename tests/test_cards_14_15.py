@@ -154,7 +154,7 @@ class ToolTimeoutTests(TimedCase):
 
         agent = self._agent(tool_timeout_s=1.0)
         started = time.perf_counter()
-        with mock.patch("mini_harness.tools._kill_tree", _noop_kill):
+        with mock.patch("mini_harness.tools.providers.shell._kill_tree", _noop_kill):
             result = agent.pipeline.execute_batch(
                 [ToolCall("c1", "bash", {"command": _sleep_command(30)})]
             )[0]

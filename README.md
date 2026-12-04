@@ -97,7 +97,8 @@ mini_harness/
   events.py     事件词汇与校验（11 类）
   log.py        只追加日志 + derive_messages + 崩溃修复
   loop.py       turn/step 主循环 + 预算 + trace 落盘
-  tools.py      注册表 + 三段管线 + 内置工具
+  tools/        注册式装配：core（管线/注册表）、paths（路径安全）、
+                providers/{fs,shell,meta}（各自 register，加工具不再动装配中心）
   shell.py      探测 pwsh → powershell → cmd（POSIX: bash → sh）
   approval.py   fail-closed 四元组 + settings + diff 预览
   settings.py   deny > allow > ask，pricing
