@@ -11,6 +11,7 @@ from __future__ import annotations
 
 
 from mini_harness.console import ensure_utf8_stdout
+import os
 import argparse
 import sys
 import tempfile
@@ -43,6 +44,19 @@ class _ScriptedLLM:
 
 
 def check_compaction_fires() -> tuple[str, str]:
+    """45-7：有 key 时跑真实长任务；没 key 时跑脚本化机制检查。
+
+    真实分支用 16k 阈值 + 20 个中等文件（单条 read 不触发 spill，
+    累积历史跨过阈值），断言"压缩参与了"：attempts >= 1 且
+    （剪枝成功 或 摘要成功）。剪枝就够时不会调摘要，这是设计而非回归。
+    """
+    key = os.environ.get("MINI_API_KEY", "")
+    if key:
+        return _check_compaction_real()
+    return _check_compaction_scripted()
+
+
+def _check_compaction_scripted() -> tuple[str, str]:
     with tempfile.TemporaryDirectory() as tmp:
         workspace = Path(tmp)
         (workspace / "big.txt").write_text("x" * 40_000, encoding="utf-8")
@@ -69,7 +83,55 @@ def check_compaction_fires() -> tuple[str, str]:
         summaries = [event for event in agent.log.read() if event.type == "compaction_summary"]
         if not (summaries[0].payload.get("usage") or {}).get("prompt_tokens"):
             return FAIL, "摘要事件的 usage 为空（B2 回归）"
-        return PASS, f"压缩触发 {result.compactions} 次，摘要 usage 已记录"
+        return PASS, (
+            f"脚本化：压缩触发 {result.compactions} 次，摘要 usage 已记录"
+            "（无 MINI_API_KEY，走机制检查而非真实长任务）"
+        )
+
+
+def _check_compaction_real() -> tuple[str, str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        workspace = Path(tmp)
+        src = workspace / "src"
+        src.mkdir()
+        for index in range(20):
+            body = "\n".join(
+                f"def func_{index}_{line}(x):  # 模块 {index} 行 {line}"
+                for line in range(200)
+            )
+            (src / f"mod{index:02d}.py").write_text(body + "\n", encoding="utf-8")
+
+        # 必须 from_env：直接 Config(...) 拿不到 MINI_API_KEY，模型调用会失败
+        config = Config.from_env(workspace, arm="LC")
+        config.context_window = 16_000
+        config.headroom_tokens = 4_000
+        config.output_reserve = 4_000
+        config.max_steps = 30
+        config.max_turn_seconds = 600
+        agent = build_agent(config)
+        try:
+            result = agent.run_turn(
+                "src 下有 20 个文件。依次读取每一个，每读完一个用一句话概括（不要改文件）。"
+            )
+            summary = [r for r in agent.tracer.records if r.get("kind") == "summary"]
+            record = summary[-1] if summary else {}
+            attempts = int(record.get("compaction_attempts") or 0)
+            prunes = int(record.get("prunes") or 0)
+            compactions = int(record.get("compactions") or 0)
+            saved = int(record.get("tokens_saved") or 0)
+            if attempts < 1:
+                return FAIL, (
+                    f"真实长任务没有触发压缩（attempts=0, max_step_prompt="
+                    f"{max((r.get('prompt_tokens_api') or 0 for r in agent.tracer.records if r.get('kind') == 'step'), default=0)}）"
+                )
+            if prunes < 1 and compactions < 1:
+                return FAIL, f"压缩尝试 {attempts} 次但既没剪枝也没摘要（saved={saved}）"
+            return PASS, (
+                f"真实：attempts={attempts} prunes={prunes} summaries={compactions} "
+                f"saved={saved} steps={result.steps} reason={result.reason}"
+            )
+        finally:
+            agent.close()
 
 
 def check_all_checks_discriminate() -> tuple[str, str]:
