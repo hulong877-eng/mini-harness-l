@@ -203,10 +203,6 @@ class AgentLoop:
                     main_cached_tokens, started,
                 )
             steps += 1
-            compaction = self.compactor.compact_if_needed("pressure", turn_id=turn_id)
-            if compaction:
-                compactions.append(compaction)
-
             # 注入决策的唯一来源（P1：原先 loop 自己判 doc_mode，
             # 导致 MemoryManager.doc_text_for_system 成了没人调用的死代码）
             system_doc = self.memory.doc_text_for_system(doc_text)
@@ -219,6 +215,20 @@ class AgentLoop:
                 plan=(self.services.plan.system_text() if self.services.plan else ""),
                 elapsed_s=time.perf_counter() - started,
             )
+            tools = self.registry.schemas()
+            # 卡 38 修：压缩阈值必须把 system + tools 算进去，否则 surface 估算
+            # 永远碰不到阈值（实测 878 vs 真实请求 3959）。
+            overhead = estimate_text_tokens(system) + estimate_text_tokens(
+                json.dumps(tools, ensure_ascii=False)
+            )
+            compaction = self.compactor.compact_if_needed(
+                "pressure",
+                turn_id=turn_id,
+                overhead=overhead,
+                baseline=getattr(self, "_last_prompt_tokens", 0),
+            )
+            if compaction:
+                compactions.append(compaction)
 
             messages = [{"role": "system", "content": system}, *self.log.derive_messages()]
             # 卡 16：附件只挂在本轮，不写进日志派生历史
@@ -235,7 +245,6 @@ class AgentLoop:
                 messages.append(
                     {"role": "user", "content": "当前任务清单：\n" + render_todos(current_todos)}
                 )
-            tools = self.registry.schemas()
             recorded_prompt = self.log.estimate_tokens()
             step_seq_mark = self.log.last_seq()
             request_started = time.perf_counter()
@@ -274,6 +283,8 @@ class AgentLoop:
 
             prompt_tokens, completion_tokens = _usage_tokens(response.usage)
             main_prompt_tokens += prompt_tokens
+            # 卡 38：上一次请求的真实 prompt_tokens，作为压缩阈值的基线
+            self._last_prompt_tokens = prompt_tokens
             main_completion_tokens += completion_tokens
             main_cached_tokens += _cached_tokens(response.usage)
             llm_ms = int((time.perf_counter() - request_started) * 1000)

@@ -113,16 +113,24 @@ class Compactor:
     # ---------- 入口 ----------
 
     def compact_if_needed(
-        self, trigger: str = "pressure", turn_id: str | None = None
+        self,
+        trigger: str = "pressure",
+        turn_id: str | None = None,
+        overhead: int = 0,
+        baseline: int = 0,
     ) -> dict[str, Any] | None:
         if not self.config.compaction_enabled:
             return None
-        estimate_before = self.log.estimate_tokens()
+        # overhead = system prompt + 工具 schema 的估算：它们不在 surface 里，
+        # 但会真实进入请求。不算进来的话阈值永远等不到（实测 surface 878 vs api 3959）。
+        # baseline = 上一次请求的真实 prompt_tokens。估算对代码/JSON 低估 ~25%，
+        # 只用估算会让阈值永远等不到（实测 surface 878 vs api 3959）。
+        estimate_before = max(self.log.estimate_tokens() + max(0, overhead), baseline)
         if estimate_before <= self.config.threshold_tokens:
             return None
 
         pruned = self._prune()
-        estimate_after_prune = self.log.estimate_tokens()
+        estimate_after_prune = max(self.log.estimate_tokens() + max(0, overhead), baseline)
         if estimate_after_prune <= self.config.threshold_tokens:
             return {
                 "trigger": trigger,

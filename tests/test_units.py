@@ -236,6 +236,16 @@ class CompactionTests(unittest.TestCase):
         self.assertNotIn("任务", joined.split("<compacted-summary>")[0])
         self.assertEqual(compactor.orphan_starts(), [])
 
+    def test_baseline_triggers_even_when_estimate_is_low(self):
+        """卡 38：surface 估算远低于真实请求时，用上次 API prompt_tokens 作为基线。"""
+        self._seed(pairs=1, chars=200)
+        compactor = Compactor(
+            self._config(5000), self.log, MockLLM([LLMResponse(text="摘要")])
+        )
+        # surface 很小，但上一次真实请求 9000 > 阈值 5000 -> 必须进入压缩路径
+        result = compactor.compact_if_needed("pressure", baseline=9000)
+        self.assertIsNotNone(result, "baseline 超过阈值时应当触发")
+
     def test_shrink_failure_rolls_back(self):
         self._seed(pairs=5)
         huge = "长" * 400_000  # 摘要比被替换范围还大
