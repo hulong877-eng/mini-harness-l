@@ -234,8 +234,9 @@ class AgentLoop:
             main_completion_tokens += completion_tokens
             main_cached_tokens += _cached_tokens(response.usage)
             llm_ms = int((time.perf_counter() - request_started) * 1000)
+            # 非流式下没有"首片"概念，用 llm_ms 估算（字段说明里注明）
             ttft_ms = (
-                int((first_chunk[0] - request_started) * 1000) if first_chunk else None
+                int((first_chunk[0] - request_started) * 1000) if first_chunk else llm_ms
             )
 
             if not response.tool_calls:
@@ -561,6 +562,7 @@ class AgentLoop:
                 "doc_tokens_injected": self._doc_injected_now(),
                 "repaired_calls": self.log.repaired_calls,
                 "surface_tokens": self.log.estimate_tokens(),
+                "wall_ms": int((time.perf_counter() - started) * 1000) if started else 0,
             }
         )
         return TurnResult(

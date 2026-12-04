@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -113,6 +114,18 @@ class ToolTests(unittest.TestCase):
 
     def test_bash_nonzero_exit_is_error(self):
         result = self._run("bash", {"command": "exit 3"})
+        self.assertTrue(result.is_error)
+        self.assertIn("exit code 3", result.content)
+
+    def test_bash_stderr_merge_keeps_exit_code(self):
+        """卡 33：stderr 合并进 stdout 时，退出码不能被 NativeCommandError 吞成 1。"""
+        code = "import sys; print('err', file=sys.stderr); sys.exit(3)"
+        shell = detect_shell()
+        if shell.name in {"pwsh", "powershell"}:
+            command = f'& "{sys.executable}" -c "{code}" *>&1 | Out-String'
+        else:
+            command = f'"{sys.executable}" -c "{code}" 2>&1'
+        result = self._run("bash", {"command": command})
         self.assertTrue(result.is_error)
         self.assertIn("exit code 3", result.content)
 

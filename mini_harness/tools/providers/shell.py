@@ -240,7 +240,9 @@ def register(registry, shell_name: str) -> None:
             name="bash",
             description=(
                 f"Run a command through {shell_name} on this host. "
-                "Use for tests and git. Prefer ls/glob/read over shell listing."
+                "Use for tests and git. Prefer ls/glob/read over shell listing. "
+                f"If {shell_name} is PowerShell, merge stderr+stdout with `*>&1 | ...`, "
+                "not `2>&1 | ...` (2>&1 turns stderr into a NativeCommandError record)."
             ),
             parameters={
                 "type": "object",

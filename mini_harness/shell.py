@@ -25,6 +25,10 @@ class Shell:
     argv: list[str]
 
     def wrap(self, command: str) -> list[str]:
+        if self.name in {"pwsh", "powershell"}:
+            # NativeCommandError 会把 stderr 变成错误记录并吞掉真实退出码；
+            # 显式取最后一条原生命令的退出码。只对单条命令追加，别包整段脚本。
+            command = f"{command}\n; exit $LASTEXITCODE"
         return [*self.argv, command]
 
     @property

@@ -31,7 +31,13 @@ class ShellTests(unittest.TestCase):
         shell = detect_shell()
         self.assertIsInstance(shell, Shell)
         self.assertTrue(shell.argv)
-        self.assertEqual(shell.wrap("echo hi")[-1], "echo hi")
+        wrapped = shell.wrap("echo hi")
+        if shell.name in {"pwsh", "powershell"}:
+            # 卡 33：pwsh 追加退出码，别被 NativeCommandError 吞掉
+            self.assertTrue(wrapped[-1].startswith("echo hi\n"))
+            self.assertIn("exit $LASTEXITCODE", wrapped[-1])
+        else:
+            self.assertEqual(wrapped[-1], "echo hi")
 
     def test_cmd_hint_for_posix_command(self):
         hint = shell_hint(Shell("cmd", ["cmd.exe", "/c"]), "ls -la")

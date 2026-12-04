@@ -223,6 +223,12 @@ class TurnBudgetTests(TimedCase):
         self.assertTrue(steps)
         self.assertIn("turn_elapsed_s", steps[0])
         self.assertGreaterEqual(steps[0]["turn_elapsed_s"], 0)
+        # 卡 33：耗时字段不能再是 None
+        self.assertIsNotNone(steps[0].get("ttft_ms"))
+        self.assertIsNotNone(steps[0].get("llm_ms"))
+        summaries = [r for r in agent.tracer.records if r.get("kind") == "summary"]
+        self.assertTrue(summaries)
+        self.assertIsNotNone(summaries[-1].get("wall_ms"))
 
 
 if __name__ == "__main__":
