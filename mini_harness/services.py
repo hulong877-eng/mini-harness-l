@@ -40,6 +40,7 @@ class Services:
     approval: Any = None
     pipeline: Any = None
     memory: Any = None
+    doc: Any = None
     compactor: Any = None
     tracer: Any = None
     guard: Any = None
@@ -234,6 +235,7 @@ class CoreProvider(Provider):
             "approval": approval,
             "pipeline": pipeline,
             "memory": memory,
+            "doc": doc,
             "compactor": compactor,
             "tracer": tracer,
             "guard": guard,

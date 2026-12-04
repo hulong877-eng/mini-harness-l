@@ -15,7 +15,7 @@ git clone https://github.com/hulong877-eng/mini-harness-l && cd mini-harness-l
 # 1. 离线自检：一次性临时工作区，6 项断言，不联网不花钱
 python -m mini_harness smoke
 
-# 2. 全量测试（358 个用例，约 45s）
+# 2. 全量测试（375 个用例，约 50s）
 python -m unittest discover -s tests -t .
 
 # 3. 离线门禁：压缩触发 / 任务判别力 / 评分器防劫持
@@ -81,7 +81,7 @@ python -m mini_harness --export-all --out out/
 |---|---|
 | 事件日志 | 只追加 JSONL；模型可见历史全部由它派生，可回放 |
 | 崩溃一致性 | `tool_intent` 记录目标文件 hash；重启后报"哪些文件可能已改" |
-| 工具 | 20 个：`read` `write` `edit` `apply_patch` `grep` `ls` `glob` `bash` `bash_bg` `job_*` `todo` `board` `ask_user` `skill` `task` `team` `present` `web_search` `web_fetch` `goal_complete` |
+| 工具 | 21 个：`read` `write` `edit` `apply_patch` `grep` `ls` `glob` `bash` `bash_bg` `job_*` `todo` `board` `ask_user` `skill` `task` `team` `present` `web_search` `web_fetch` `goal_complete` `memory` |
 | 读前编辑 | write/edit 前必须读过，且 `mtime+size+sha256` 未变 |
 | 审批 | fail-closed 四元组；`deny > allow > ask`；写类动作与 plan 共用同一判据 |
 | 任务板 | 跨轮 DAG：依赖、claim、版本号、陈旧锁可接管 |
@@ -90,6 +90,8 @@ python -m mini_harness --export-all --out out/
 | 压缩 | 先剪枝再摘要；三步事务；收缩失败回滚；阈值按真实 prompt_tokens 兜底 |
 | 上下文 | `AGENTS.md` 远→近合并；`@path` 只进本轮（日志留快照） |
 | 后台任务 | 管道 + 泵线程；kill 杀进程组并回收；硬截止 |
+| 并发 | `TaskRunner`：优先级队列 + 每任务独立 state + 写锁串行 + 可取消 |
+| 记忆管理 | 去重（归一化 sha1）/ TTL / pinned / 超限搬家到 archive / recall |
 | 可观测 | 每步工具耗时/token 分区/cache/ttft；每轮变更摘要；报告按工具聚合 |
 | 评测 | 25 任务 × 6 臂；双布尔判分；防劫持；标定门禁 |
 
@@ -126,9 +128,9 @@ mini_harness/
   tools/ services.py          工具与装配（第 3 层）
   memory.py prompt.py compaction.py changes.py skills.py   记忆与上下文（第 4 层）
   shell.py boundary.py approval.py settings.py hooks.py jobs.py web.py mcp.py   执行与安全（第 5 层）
-  runtime.py session_index.py cli.py   可观测与入口（第 6 层）
+  runtime.py session_index.py cli.py task_runner.py   可观测与入口 / 并发（第 6 层）
 eval/      25 任务 · 判分 · 矩阵执行 · 报告 · 门禁
-tests/     358 用例 + repro/（可独立跑的复现脚本）
+tests/     375 用例 + repro/（可独立跑的复现脚本）
 docs/      notes（22 篇决策笔记）· archive（已过时的旧设计）
 ```
 

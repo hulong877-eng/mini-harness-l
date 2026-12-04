@@ -133,6 +133,36 @@ def _ask_user(args: dict[str, Any], ctx: ToolContext) -> str:
         return "unavailable: the user did not answer"
     return f"user answered: {answer}"
 
+def _memory(args: dict[str, Any], ctx: ToolContext) -> str:
+    """卡 44：list / recall / forget。只读 active + archive。"""
+    store = ctx.services.doc
+    if store is None:
+        raise ToolError("memory is not available")
+    action = str(args.get("action") or "list")
+    if action == "list":
+        store.load()
+        stats = store.stats()
+        return (
+            f"notes={stats['notes']} pinned={stats['pinned']} "
+            f"expired={stats['expired']} evicted={stats['evicted']} "
+            f"bytes={stats['bytes']}"
+        )
+    if action == "recall":
+        query = str(args.get("query") or "")
+        if not query:
+            raise ToolError("query is required for recall")
+        hits = store.recall(query)
+        if not hits:
+            return "no matches"
+        return "\n".join(f"{note.id} [{note.created}] {note.text}" for note in hits)
+    if action == "forget":
+        target = str(args.get("id") or "")
+        if not target:
+            raise ToolError("id is required for forget")
+        return "forgotten (moved to archive)" if store.forget(target) else "unknown id"
+    raise ToolError("action must be list/recall/forget")
+
+
 def _goal_complete(args: dict[str, Any], ctx: ToolContext) -> str:
     """模型主动声明目标完成：没有任务板时也能干净收尾。"""
     goal = ctx.services.goal
@@ -194,6 +224,27 @@ def register(registry, shell_name: str) -> None:
             },
             risk="read",
             handler=_todo,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="memory",
+            description=(
+                "Inspect or search the AGENTS.md notes. action=list returns counts, "
+                "action=recall runs a regex over active + archived notes, "
+                "action=forget moves a note to the archive."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "recall", "forget"]},
+                    "query": {"type": "string"},
+                    "id": {"type": "string"},
+                },
+                "required": ["action"],
+            },
+            risk="read",
+            handler=_memory,
         )
     )
     registry.register(

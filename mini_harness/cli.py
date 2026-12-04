@@ -501,7 +501,20 @@ def main(argv: list[str] | None = None) -> int:
             if not text:
                 print("约定内容为空")
                 continue
-            agent.memory.doc.append_note(text)
+            ttl = "never"
+            pinned = False
+            if text.startswith("#pin"):
+                pinned = True
+                text = text[len("#pin"):].strip()
+            elif text.startswith("#ttl"):
+                parts = text.split(maxsplit=2)
+                if len(parts) >= 3:
+                    ttl = parts[1]
+                    text = parts[2]
+            if not text:
+                print("约定内容为空")
+                continue
+            agent.memory.doc.upsert_note(text, ttl=ttl, pinned=pinned)
             agent.log.append("notice", {"text": f"已记录约定：{text}", "kind": "note_saved"})
             print("已写入 AGENTS.md（下一轮生效）")
             continue

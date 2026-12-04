@@ -64,7 +64,7 @@ class AssemblyTests(unittest.TestCase):
             self._config(), llm=MockLLM([LLMResponse(text="hi")]), session_id="asm"
         )
         try:
-            self.assertEqual(len(agent.registry.names()), 20)  # 17 基础 + board + present + goal_complete
+            self.assertEqual(len(agent.registry.names()), 21)  # + memory
             for field_name in ("jobs", "skills", "mcp", "hooks", "board", "pipeline", "approval",
                                "memory", "compactor", "tracer", "guard", "model"):
                 self.assertIsNotNone(getattr(agent.services, field_name), field_name)

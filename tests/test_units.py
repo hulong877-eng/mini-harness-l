@@ -366,13 +366,13 @@ class MemoryTests(unittest.TestCase):
         text = store.load()
         self.assertIn("make test-fast", text)
 
-    def test_doc_truncated_at_max_bytes(self):
+    def test_oversized_single_block_raises_instead_of_truncating(self):
+        """卡 44：超限不再截断字符串（旧实现会丢掉最近写的约定）。"""
         (self.dir / "AGENTS.md").write_text("甲" * 20_000, encoding="utf-8")
         store = DocStore(workspace=self.dir, home_notes=self.dir / "none.md", max_bytes=1000)
-        text = store.load()
-        self.assertTrue(store.stats()["truncated"])
-        self.assertIn("truncated", text)
-        self.assertLessEqual(len(text.encode("utf-8")), 1100)
+        with self.assertRaises(ValueError) as caught:
+            store.load()
+        self.assertIn("max_bytes", str(caught.exception))
 
     def test_bom_is_stripped(self):
         (self.dir / "AGENTS.md").write_bytes("\ufeff# 约定\n".encode("utf-8"))
