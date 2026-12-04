@@ -50,6 +50,9 @@ class Config:
     model: str = "deepseek-chat"
     base_url: str = "https://api.deepseek.com/v1"
     api_key: str = field(default="", repr=False)
+    # 卡 32 修：web 工具与主模型解耦。None 表示跟随 base_url/api_key
+    web_base_url: str | None = None
+    web_api_key: str = field(default="", repr=False)
     arm: str = "DpC"
 
     max_steps: int = 25
@@ -129,6 +132,8 @@ class Config:
             model=os.environ.get("MINI_MODEL", "deepseek-chat"),
             base_url=os.environ.get("MINI_API_BASE", "https://api.deepseek.com/v1"),
             api_key=os.environ.get("MINI_API_KEY", ""),
+            web_base_url=os.environ.get("MINI_WEB_BASE") or None,
+            web_api_key=os.environ.get("MINI_WEB_KEY", ""),
             arm=arm or os.environ.get("MINI_ARM", "DpC"),
             context_window=int(os.environ.get("MINI_CONTEXT_WINDOW", "128000")),
             headroom_tokens=(

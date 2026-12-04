@@ -151,6 +151,35 @@ class WebToolTests(unittest.TestCase):
         finally:
             agent.close()
 
+    def test_non_deepseek_base_url_does_not_register_web_tools(self):
+        """卡 32 修：主 base_url 不是 DeepSeek 时，不注册必然 404 的 web 工具。"""
+        config = Config(
+            workspace=self.dir, arm="L",
+            base_url="https://api.openai.com/v1", api_key="sk-other",
+        )
+        agent = build_agent(config, llm=MockLLM([]), session_id="other")
+        try:
+            self.assertNotIn("web_search", agent.registry.names())
+            self.assertIsNone(agent.services.web)
+        finally:
+            agent.close()
+
+    def test_explicit_web_base_url_registers_for_other_provider(self):
+        """显式配置 web_base_url 时信任它：聊天走别家、web 仍走 DeepSeek。"""
+        config = Config(
+            workspace=self.dir, arm="L",
+            base_url="https://api.openai.com/v1", api_key="sk-chat",
+            web_base_url="https://api.deepseek.com/v1", web_api_key="sk-web",
+        )
+        agent = build_agent(config, llm=MockLLM([]), session_id="mixed")
+        try:
+            self.assertIn("web_search", agent.registry.names())
+            self.assertIsNotNone(agent.services.web)
+            self.assertIn("deepseek", agent.services.web.base_url)
+            self.assertEqual(agent.services.web.api_key, "sk-web")
+        finally:
+            agent.close()
+
     def test_with_key_registers_web_tools(self):
         config = Config(workspace=self.dir, arm="L", api_key="sk-test")
         agent = build_agent(config, llm=MockLLM([]), session_id="withkey")

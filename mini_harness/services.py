@@ -349,9 +349,18 @@ class WebProvider(Provider):
         from .tools.providers import web as web_tools
         from .web import DeepSeekWebProvider
 
-        provider = DeepSeekWebProvider(s.config.base_url, s.config.api_key)
+        base_url = s.config.web_base_url or s.config.base_url
+        api_key = s.config.web_api_key or s.config.api_key
+        explicit = bool(s.config.web_base_url)
+        # 卡 32 修：web 工具走的是 DeepSeek 私有 /tools/* 路径。
+        # 没显式配置 web_base_url 且主 base_url 不是 DeepSeek 时，不注册——
+        # 否则会注册两个必然 404 的工具。
+        if not api_key:
+            return {"web": None}
+        if not explicit and "deepseek" not in (base_url or "").lower():
+            return {"web": None}
+        provider = DeepSeekWebProvider(base_url, api_key)
         if not provider.available():
-            # readiness 门控：不注册一个永远失败的工具
             return {"web": None}
         web_tools.register(s.registry, s.shell.name if s.shell else "unknown")
         return {"web": provider}
