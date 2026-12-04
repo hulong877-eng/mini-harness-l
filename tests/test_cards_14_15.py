@@ -20,12 +20,21 @@ from mini_harness.jobs import JobManager, pid_alive
 from mini_harness.shell import detect_shell
 
 
-def _sleep_command(seconds: int = 30) -> str:
+def _sleep_command(seconds: int = 30, marker: Path | None = None) -> str:
     shell = detect_shell()
     code = f"import time; time.sleep({seconds})"
+    if marker is not None:
+        code = f"import pathlib; pathlib.Path(r'{marker}').write_text('ok', encoding='utf-8'); " + code
     if shell.name in {"powershell", "pwsh"}:
         return f'& "{sys.executable}" -c "{code}"'
     return f'"{sys.executable}" -c "{code}"'
+
+
+def _wait_marker(marker: Path, timeout: float = 10.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline and not marker.exists():
+        time.sleep(0.05)
+    return marker.exists()
 
 
 class TimedCase(unittest.TestCase):
@@ -88,8 +97,10 @@ class JobReclaimTests(TimedCase):
         """卡 14/25 的验收：close() 之后 workspace 必须能被删掉。"""
         workspace = self._workspace()
         manager = JobManager(workspace / "jobs")
-        job = manager.start(detect_shell(), _sleep_command(30), workspace)
+        marker = workspace / "ready.txt"
+        job = manager.start(detect_shell(), _sleep_command(30, marker), workspace)
         self.assertEqual(job.status(), "running")
+        self.assertTrue(_wait_marker(marker), "子进程没在 10s 内启动")
         manager.close()
         self.assertTrue(
             self._wait_gone(workspace),
