@@ -34,7 +34,7 @@ class AssemblyTests(unittest.TestCase):
             base_dir=self.dir / ".mini-harness",
             state_dir=self.dir / ".mini-harness" / "s",
         )
-        self.assertEqual(len(services.registry.names()), 7)
+        self.assertEqual(len(services.registry.names()), 8)  # fs 8 工具（含 present）
         self.assertIsNone(services.jobs)
 
     def test_shell_without_pipeline_raises(self):
@@ -64,7 +64,7 @@ class AssemblyTests(unittest.TestCase):
             self._config(), llm=MockLLM([LLMResponse(text="hi")]), session_id="asm"
         )
         try:
-            self.assertEqual(len(agent.registry.names()), 18)  # 17 基础 + board
+            self.assertEqual(len(agent.registry.names()), 19)  # 17 基础 + board + present
             for field_name in ("jobs", "skills", "mcp", "hooks", "board", "pipeline", "approval",
                                "memory", "compactor", "tracer", "guard", "model"):
                 self.assertIsNotNone(getattr(agent.services, field_name), field_name)

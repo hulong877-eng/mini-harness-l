@@ -349,6 +349,20 @@ def _glob(args: dict[str, Any], ctx: ToolContext) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def _present(args: dict[str, Any], ctx: ToolContext) -> str:
+    files = args.get("files")
+    if not isinstance(files, list) or not files:
+        raise ToolError("files must be a non-empty list")
+    note = str(args.get("note") or "")
+    for relative in files:
+        path = safe_path(ctx.workspace, str(relative))
+        if not path.is_file():
+            raise ToolError(f"{relative}: file not found")
+    if ctx.services.log is not None:
+        ctx.services.log.append("deliverable", {"files": [str(item) for item in files], "note": note})
+    return "presented:\n" + "\n".join(f"- {item}" for item in files)
+
+
 def register(registry, shell_name: str) -> None:
     registry.register(
         ToolSpec(
@@ -452,6 +466,22 @@ def register(registry, shell_name: str) -> None:
             },
             risk="read",
             handler=_grep,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="present",
+            description="Declare one or more workspace files as deliverables.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "files": {"type": "array", "items": {"type": "string"}},
+                    "note": {"type": "string"},
+                },
+                "required": ["files"],
+            },
+            risk="read",
+            handler=_present,
         )
     )
     registry.register(

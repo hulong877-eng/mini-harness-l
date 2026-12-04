@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..approval import Approval
+from ..log import estimate_text_tokens
 from ..hooks import blocking_reason, notices as hook_notices, run_hooks
 from ..runtime import ToolCall
 from ..shell import Shell
 
-SPILL_THRESHOLD = 30_000   # 字符
+SPILL_TOKEN_BUDGET = 8_000   # 卡 37：按 token 预算决定是否落盘，不再看字符数
 SPILL_HEAD = 2_000
 SPILL_TAIL = 2_000
 
@@ -27,7 +28,7 @@ def spill_text(text: str, call_id: str, ctx: ToolContext) -> str:
     必须在"按工具预算截断"之前调用，否则原文已经被砍到 20k，
     落盘的就只是被砍过的版本。
     """
-    if len(text) <= SPILL_THRESHOLD:
+    if estimate_text_tokens(text) <= SPILL_TOKEN_BUDGET:
         return text
     spill_dir = ctx.services.spill_dir
     if spill_dir is None:
@@ -48,7 +49,7 @@ def spill_text(text: str, call_id: str, ctx: ToolContext) -> str:
 def _spill_if_large(result: ToolResult, ctx: ToolContext) -> ToolResult:
     """卡 28：输出过大就落盘，只把头尾塞回上下文。"""
     content = result.content or ""
-    if len(content) <= SPILL_THRESHOLD:
+    if estimate_text_tokens(content) <= SPILL_TOKEN_BUDGET:
         return result
     spill_dir = ctx.services.spill_dir
     if spill_dir is None:
