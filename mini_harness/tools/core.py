@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from ..approval import Approval
 from ..log import estimate_text_tokens
-from ..plan import plan_allows
+from ..plan import plan_allows, tool_is_write
 from ..hooks import blocking_reason, notices as hook_notices, run_hooks
 from ..runtime import ToolCall
 from ..shell import Shell
@@ -316,8 +316,8 @@ class ToolPipeline:
         if plan is not None and plan.active and not plan_allows(spec.name, call.arguments):
             return done(f"plan mode: {spec.name} 是写操作，先产出计划并用 /ok 批准", True)
 
-        # ① 审批 gate
-        needs_approval = spec.risk != "read"
+        # ① 审批 gate（risk + 写操作判据，两者取并集）
+        needs_approval = spec.risk != "read" or tool_is_write(spec.name, call.arguments)
         if not needs_approval and spec.name == "read":
             candidate = str(call.arguments.get("path") or "")
             if is_sensitive(candidate):

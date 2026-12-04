@@ -98,7 +98,9 @@ class AgentLoop:
     def _resume_intents(self) -> None:
         """卡 36：崩溃前有 intent 没 result 的调用，明确列出"可能已生效"。"""
         try:
-            pending = self.log.resume_from_intents()
+            pending = getattr(self.log, "pending_intents", None)
+            if pending is None:
+                pending = self.log.resume_from_intents()
         except Exception:  # noqa: BLE001
             return
         if not pending:
@@ -229,6 +231,9 @@ class AgentLoop:
             )
             if compaction:
                 compactions.append(compaction)
+                # baseline 是"上一次请求"的数字；压缩改写了 surface 后就过期了。
+                # 清空它，保证两次 API 调用之间最多压缩一次。
+                self._last_prompt_tokens = 0
 
             messages = [{"role": "system", "content": system}, *self.log.derive_messages()]
             # 卡 16：附件只挂在本轮，不写进日志派生历史

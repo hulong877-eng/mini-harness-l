@@ -12,10 +12,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# plan mode 下允许的只读工具
-PLAN_READONLY_TOOLS = {
-    "read", "grep", "glob", "ls", "web_search", "web_fetch",
-    "job_output", "job_list", "ask_user", "skill", "todo", "task", "team",
+# P2-3：审批与 plan 门控共用同一个"是否写操作"判据，避免两套规则漂移。
+WRITE_TOOLS = {
+    "write", "edit", "apply_patch", "bash", "bash_bg", "job_kill", "present",
 }
 
 PLAN_MAX_SYSTEM_CHARS = 4_000
@@ -56,10 +55,15 @@ class PlanState:
         return text[:PLAN_MAX_SYSTEM_CHARS + 200]
 
 
-def plan_allows(tool_name: str, arguments: dict) -> bool:
-    """plan mode 下：只读工具放行，board 只放行 list，其余（含 bash）拒绝。"""
-    if tool_name in PLAN_READONLY_TOOLS:
+def tool_is_write(tool_name: str, arguments: dict) -> bool:
+    """唯一的"是否改变工作区/状态"判据。审批与 plan 都从这里取。"""
+    if tool_name in WRITE_TOOLS:
         return True
     if tool_name == "board":
-        return (arguments or {}).get("action", "list") in (None, "list")
+        return (arguments or {}).get("action", "list") not in (None, "list")
     return False
+
+
+def plan_allows(tool_name: str, arguments: dict) -> bool:
+    """plan mode 下只放行非写操作（bash/board 写动作都会被拒）。"""
+    return not tool_is_write(tool_name, arguments)

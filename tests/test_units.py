@@ -236,6 +236,17 @@ class CompactionTests(unittest.TestCase):
         self.assertNotIn("任务", joined.split("<compacted-summary>")[0])
         self.assertEqual(compactor.orphan_starts(), [])
 
+    def test_no_second_compaction_without_fresh_baseline(self):
+        """压缩改写 surface 后，旧 baseline 必须失效（两次 API 之间最多压一次）。"""
+        self._seed(pairs=5)
+        compactor = Compactor(
+            self._config(5000), self.log, MockLLM([LLMResponse(text="摘要内容")])
+        )
+        first = compactor.compact_if_needed("pressure", baseline=9000)
+        self.assertTrue(first and first.get("summarized"), first)
+        second = compactor.compact_if_needed("pressure", baseline=0)
+        self.assertIsNone(second, "baseline 归零后不应再压一次")
+
     def test_baseline_triggers_even_when_estimate_is_low(self):
         """卡 38：surface 估算远低于真实请求时，用上次 API prompt_tokens 作为基线。"""
         self._seed(pairs=1, chars=200)

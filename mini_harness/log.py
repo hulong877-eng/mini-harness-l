@@ -104,6 +104,7 @@ class LogStore:
     _cache_seq: int = -1
     _cache_blocks: list[Block] | None = None
     meta: dict = field(default_factory=dict)
+    pending_intents: list[dict] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.path = Path(self.path)
@@ -114,6 +115,9 @@ class LogStore:
             self.path.write_text("", encoding="utf-8")
             self._write_meta()
         if self.repair_on_open and self.events:
+            # P1-2：必须先算 intent 再补结果。反过来的话 repair 已经给每个
+            # call_id 补了一条 tool_result，resume_from_intents 就永远返回空。
+            self.pending_intents = self.resume_from_intents()
             self.repaired_calls = self.repair_dangling_calls()
 
     # ---------- 读 ----------
@@ -239,14 +243,30 @@ class LogStore:
 
     def repair_dangling_calls(self) -> int:
         """把缺失的工具结果作为事实追加进日志。幂等：修完再调用返回 0。"""
+        by_call = {item["call_id"]: item for item in getattr(self, "pending_intents", [])}
         repaired = 0
         for call in self.dangling_calls():
+            intent = by_call.get(call["call_id"])
+            content = MISSING_RESULT_TEXT
+            if intent is not None:
+                if intent["changed"]:
+                    files = ", ".join(intent["changed"])
+                    content = (
+                        f"may have applied: {files} changed after this call started "
+                        f"(hash mismatch); the process was interrupted before the result was recorded"
+                    )
+                elif intent["targets"]:
+                    content = "target files unchanged; the call likely did not take effect"
+                else:
+                    content = (
+                        "unknown side effects (no file targets recorded); check `git status`"
+                    )
             self.append(
                 "tool_result",
                 {
                     "call_id": call["call_id"],
                     "name": call.get("name", ""),
-                    "content": MISSING_RESULT_TEXT,
+                    "content": content,
                     "is_error": True,
                     "truncated": False,
                     "duration_ms": 0,

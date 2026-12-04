@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+
+TASK_ID_RE = re.compile(r"t-[0-9a-f]{8}")
+LOCK_STALE_S = 60.0
 
 STATUSES = ("pending", "doing", "done", "blocked")
 
@@ -78,6 +82,10 @@ class TaskStore:
     # ---------- IO ----------
 
     def _path(self, task_id: str) -> Path:
+        # P2-1：id 只允许自己生成的形状；否则 "a/b" 会炸 FileNotFoundError、
+        # 300 字符会炸 OSError，模型看到的是原生异常噪声而不是 TaskError。
+        if not TASK_ID_RE.fullmatch(task_id or ""):
+            raise TaskError(f"invalid task id: {task_id!r}")
         return self.root / f"{task_id}.json"
 
     def _read(self, task_id: str) -> Task | None:
@@ -97,14 +105,47 @@ class TaskStore:
         os.replace(tmp, path)  # 原子替换
 
     def _lock(self, task_id: str):
-        """每任务一个 .lock 文件，跨进程互斥。"""
+        """每任务一个 .lock 文件，跨进程互斥；持有者死了或过期可接管。
+
+        P1-1：只有 O_EXCL 的话，agent 在 claim 中途被杀就留下永久锁，
+        任务再也 claim 不了（"re-list" 当然没用）。
+        """
+        self._path(task_id)  # 顺带校验 id
         lock_path = self.root / f"{task_id}.lock"
+        for _ in range(2):  # 一次正常抢锁 + 一次接管后重试
+            try:
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                holder = self._read_lock(lock_path)
+                if holder is not None:
+                    pid, stamp = holder
+                    if self._holder_alive(pid) and (time.time() - stamp) < LOCK_STALE_S:
+                        raise ConflictError(
+                            f"conflict: {task_id} is being modified by pid={pid}; re-list"
+                        ) from None
+                # 持有者已死 / 锁过期 / 锁文件损坏 -> 接管
+                try:
+                    os.unlink(lock_path)
+                except OSError:
+                    pass
+                continue
+            os.write(fd, f"{os.getpid()} {time.time():.3f}".encode("ascii"))
+            return _LockHandle(fd, lock_path)
+        raise ConflictError(f"conflict: {task_id} lock is contended; retry later")
+
+    @staticmethod
+    def _read_lock(lock_path: Path) -> tuple[int, float] | None:
         try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            raise ConflictError(f"conflict: {task_id} is being modified; re-list") from None
-        os.write(fd, b"1")
-        return _LockHandle(fd, lock_path)
+            raw = lock_path.read_text(encoding="ascii", errors="replace").split()
+            return int(raw[0]), float(raw[1])
+        except (OSError, ValueError, IndexError):
+            return None
+
+    @staticmethod
+    def _holder_alive(pid: int) -> bool:
+        from .jobs import pid_alive
+
+        return pid_alive(pid)
 
     # ---------- 依赖 ----------
 
@@ -271,7 +312,8 @@ class TaskStore:
             for dep in task.depends_on:
                 deps.append(f"{dep}{'✓' if dep in done_ids else ''}")
             deps_text = f"  deps: {', '.join(deps)}" if deps else ""
-            lines.append(f"[{task.status}] {task.id}  {task.title}{deps_text}")
+            title = " ".join(str(task.title).split())[:120]  # P2-2：不把换行/超长塞进 system
+            lines.append(f"[{task.status}] {task.id}  {title}{deps_text}")
         done, total, blocked = self.progress()
         header = f"未完成 {total - done} / 共 {total}；阻塞 {blocked}"
         if len(tasks) > max_lines:

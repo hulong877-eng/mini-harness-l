@@ -64,7 +64,8 @@ def register(registry, shell_name: str) -> None:
             description=(
                 "Persistent task board for long multi-step work (unlike todo, which "
                 "is per-turn). action: create/list/claim/done/update. Tasks can have "
-                "dependencies; claim requires all deps done."
+                "dependencies; claim requires all deps done. Non-list actions write "
+                "task files and therefore require approval."
             ),
             parameters={
                 "type": "object",

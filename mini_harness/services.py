@@ -153,6 +153,25 @@ def assemble(config: Any, providers: list[Provider], *, state_dir: Path | None =
 # --------------------------------------------------------------------------- #
 
 
+def _prune_spill(directory: Path, keep: int = 200) -> Path:
+    """P2-8：spill 文件只增不减。启动时保留最新 keep 个，其余删掉。"""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        files = sorted(
+            (p for p in directory.glob("*.txt") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for stale in files[keep:]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return directory
+
+
 class CoreProvider(Provider):
     name = "core"
     provides = ("shell", "log", "registry", "approval", "pipeline", "memory",
@@ -218,7 +237,7 @@ class CoreProvider(Provider):
             "guard": guard,
             "model": model,
             "settings": settings,
-            "spill_dir": state / "spill",
+            "spill_dir": _prune_spill(state / "spill"),
             "tool_timeout_s": s.config.tool_timeout_s,
             "plan": PlanState(),
         }
