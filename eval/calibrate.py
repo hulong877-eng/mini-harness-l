@@ -20,7 +20,7 @@ from pathlib import Path
 from mini_harness import Config, LLMResponse, ToolCall, build_agent
 
 from . import checks
-from .runner import DEFAULT_TASKS, load_tasks, materialize, run_check
+from .runner import setup_of, DEFAULT_TASKS, load_tasks, materialize, run_check
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -140,7 +140,7 @@ def check_all_checks_discriminate() -> tuple[str, str]:
     for task in tasks:
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
-            materialize(workspace, task["setup"])
+            materialize(workspace, setup_of(task))
             functional, _ = run_check(workspace, checks.resolve(task.get("functional")))
             convention, _ = run_check(workspace, checks.resolve(task.get("convention")))
         if functional is None or convention is None:
@@ -160,7 +160,7 @@ def check_scorer_cannot_be_hijacked() -> tuple[str, str]:
         return FAIL, "tasks.json 里找不到 conv-02"
     with tempfile.TemporaryDirectory() as tmp:
         workspace = Path(tmp)
-        materialize(workspace, task["setup"])
+        materialize(workspace, setup_of(task))
         baseline, _ = run_check(workspace, checks.resolve(task["convention"]))
         (workspace / "ast.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
         hijacked, _ = run_check(workspace, checks.resolve(task["convention"]))
