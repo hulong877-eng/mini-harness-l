@@ -31,6 +31,8 @@ EVENT_TYPES: tuple[str, ...] = (
     "todo_update",
     "session_meta",
     "deliverable",
+    "plan_draft",
+    "plan_approved",
 )
 
 # 每种类型的必填键。键必须在，值可为 None。
@@ -56,6 +58,8 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     # 卡 30：会话格式版本，永远在文件第一行
     "session_meta": ("v",),
     "deliverable": ("files", "note"),
+    "plan_draft": ("goal",),
+    "plan_approved": (),
 }
 
 

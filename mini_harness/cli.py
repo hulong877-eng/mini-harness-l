@@ -421,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
             agent.close()
         return 0
 
-    print("mini-harness 交互模式。# 开头写约定，/compact 手动压缩，/quit 退出。")
+    print("mini-harness 交互模式。# 写约定，/compact 压缩，/plan 计划模式，/ok 批准，/quit 退出。")
     while True:
         try:
             line = input("\n> ").strip()
@@ -432,6 +432,24 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if line in {"/quit", "/exit"}:
             break
+        if line.startswith("/plan"):
+            goal = line[len("/plan"):].strip()
+            plan = agent.services.plan
+            if not goal or goal == "off":
+                plan.off()
+                print("已退出计划模式")
+            else:
+                plan.enter(goal, agent.log)
+                print(f"计划模式：{goal}（只读，产出计划后用 /ok 批准）")
+            continue
+        if line == "/ok":
+            plan = agent.services.plan
+            if not plan.active:
+                print("当前不在计划模式")
+            else:
+                plan.approve(agent.log)
+                print("计划已批准，可以执行写操作")
+            continue
         if line == "/compact":
             outcome = agent.compactor.compact_if_needed("manual")
             print(outcome or "无需压缩")

@@ -52,6 +52,7 @@ class Services:
     jobs: Any = None
     web: Any = None
     board: Any = None
+    plan: Any = None
     skills: Any = None
     mcp: Any = None
     todo_sink: Callable | None = None
@@ -164,6 +165,7 @@ class CoreProvider(Provider):
         from .guard import RepeatGuard
         from .log import LogStore
         from .memory import DocStore, MemoryManager
+        from .plan import PlanState
         from .runtime import OpenAICompatLLM, Tracer
         from .settings import Settings
         from .shell import detect_shell
@@ -218,6 +220,7 @@ class CoreProvider(Provider):
             "settings": settings,
             "spill_dir": state / "spill",
             "tool_timeout_s": s.config.tool_timeout_s,
+            "plan": PlanState(),
         }
 
 

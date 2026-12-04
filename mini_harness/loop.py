@@ -91,6 +91,24 @@ class AgentLoop:
             event.type == "user_message" and event.payload.get("source") == "doc"
             for event in self.log.read()
         )
+        self._recover_plan()
+
+    def _recover_plan(self) -> None:
+        """卡 35：日志里 draft 没有 approved -> 回到 awaiting（重启后仍然只读）。"""
+        plan = getattr(self.services, "plan", None)
+        if plan is None:
+            return
+        draft: str | None = None
+        approved = False
+        for event in self.log.read():
+            if event.type == "plan_draft":
+                draft = str(event.payload.get("goal", ""))
+                approved = False
+            elif event.type == "plan_approved":
+                approved = True
+        if draft is not None and not approved:
+            plan.mode = "awaiting"
+            plan.goal = draft
 
     # ---------- 对外 ----------
 
@@ -175,6 +193,7 @@ class AgentLoop:
                 skills=self.skills.summary_line() if self.skills else "",
                 changes=render_for_system(getattr(self, "_last_changes", {})),
                 board=(self.services.board.board_summary() if self.services.board else ""),
+                plan=(self.services.plan.system_text() if self.services.plan else ""),
                 elapsed_s=time.perf_counter() - started,
             )
 
@@ -535,6 +554,14 @@ class AgentLoop:
             for item in compactions
         )
 
+        plan = getattr(self.services, "plan", None)
+        if plan is not None and plan.active and text:
+            # 计划阶段的模型输出就是计划本身：落到 plan.md，下一轮注入 system
+            plan.plan_text = text
+            try:
+                (self.log.path.parent / "plan.md").write_text(text, encoding="utf-8")
+            except OSError:
+                pass
         changes = diff(getattr(self, "_before", None) or capture(self.config.workspace),
                        capture(self.config.workspace))
         self._last_changes = changes
