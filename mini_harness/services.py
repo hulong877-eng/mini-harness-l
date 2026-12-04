@@ -50,6 +50,7 @@ class Services:
 
     # 其它 provider 贡献
     jobs: Any = None
+    web: Any = None
     skills: Any = None
     mcp: Any = None
     todo_sink: Callable | None = None
@@ -321,6 +322,22 @@ class McpProvider(Provider):
     def teardown(self, s: Services) -> None:
         if s.mcp is not None:
             s.mcp.close()
+
+
+class WebProvider(Provider):
+    name = "web"
+    provides = ("web",)
+
+    def contribute(self, s: Services) -> dict[str, Any]:
+        from .tools.providers import web as web_tools
+        from .web import DeepSeekWebProvider
+
+        provider = DeepSeekWebProvider(s.config.base_url, s.config.api_key)
+        if not provider.available():
+            # readiness 门控：不注册一个永远失败的工具
+            return {"web": None}
+        web_tools.register(s.registry, s.shell.name if s.shell else "unknown")
+        return {"web": provider}
 
 
 class HooksProvider(Provider):

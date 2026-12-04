@@ -44,6 +44,7 @@ from .services import (
     MetaProvider,
     Services,
     ShellProvider,
+    WebProvider,
     assemble,
 )
 from .shell import detect_shell
@@ -62,6 +63,7 @@ PROVIDERS = [
     FsProvider(),
     ShellProvider(),
     MetaProvider(),
+    WebProvider(),
     McpProvider(),
     HooksProvider(),
 ]
