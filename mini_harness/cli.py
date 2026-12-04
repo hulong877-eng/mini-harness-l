@@ -430,7 +430,11 @@ def main(argv: list[str] | None = None) -> int:
             agent.close()
         return 0
 
-    print("mini-harness 交互模式。# 写约定，/compact 压缩，/plan 计划模式，/ok 批准，/quit 退出。")
+    print(
+        "mini-harness 交互模式。# 写约定，/compact 压缩，/plan 计划模式，/ok 批准，"
+        "/task 并发任务，/quit 退出。"
+    )
+    runner = None
     while True:
         try:
             line = input("\n> ").strip()
@@ -441,6 +445,35 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if line in {"/quit", "/exit"}:
             break
+        if line.startswith("/task"):
+            from .task_runner import TaskRunner
+
+            if runner is None:
+                runner = TaskRunner(config, workers=2)
+            parts = line.split(maxsplit=2)
+            action = parts[1] if len(parts) > 1 else "list"
+            if action == "submit":
+                prompt = parts[2] if len(parts) > 2 else ""
+                if not prompt.strip():
+                    print("用法：/task submit <prompt>")
+                else:
+                    handle = runner.submit(prompt)
+                    print(f"queued {handle.id}")
+            elif action == "list":
+                rows = runner.list()
+                if not rows:
+                    print("没有任务")
+                for handle in rows:
+                    print(f"{handle.id} [{handle.status}] {handle.prompt[:50]}")
+            elif action == "cancel":
+                ok = runner.cancel(parts[2]) if len(parts) > 2 else False
+                print("cancelled" if ok else "unknown task")
+            elif action == "wait":
+                handle = runner.wait(parts[2], timeout=120) if len(parts) > 2 else None
+                print(f"{handle.id} [{handle.status}]" if handle else "unknown task")
+            else:
+                print("用法：/task submit|list|cancel|wait")
+            continue
         if line.startswith("/plan"):
             goal = line[len("/plan"):].strip()
             plan = agent.services.plan
@@ -486,6 +519,8 @@ def main(argv: list[str] | None = None) -> int:
             print("\n已中断（会话已保存，可用 --continue 接着跑）", file=sys.stderr)
         except LLMError as exc:
             print(f"模型调用失败：{exc}", file=sys.stderr)
+    if runner is not None:
+        runner.shutdown()
     agent.close()
     return 0
 

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -88,6 +89,7 @@ class AgentLoop:
             disabled=tuple(self.config.disabled_prompt_sections)
         )
         self._turn_counter = 0
+        self._cancel = threading.Event()
         self._doc_logged = any(
             event.type == "user_message" and event.payload.get("source") == "doc"
             for event in self.log.read()
@@ -191,6 +193,12 @@ class AgentLoop:
 
         deadline = started + self.config.max_turn_seconds
         while steps < self.config.max_steps:
+            if self._cancel.is_set():
+                return self._abort(
+                    turn_id, steps, compactions, main_prompt_tokens,
+                    main_completion_tokens, main_cached_tokens, started,
+                    reason="cancelled",
+                )
             if time.perf_counter() > deadline:
                 self.log.append(
                     "notice",
@@ -337,6 +345,12 @@ class AgentLoop:
             )
 
             try:
+                if self._cancel.is_set():
+                    return self._abort(
+                        turn_id, steps, compactions, main_prompt_tokens,
+                        main_completion_tokens, main_cached_tokens, started,
+                        reason="cancelled",
+                    )
                 results = self.pipeline.execute_batch(response.tool_calls, self.agent_key)
             except KeyboardInterrupt:
                 return self._abort(
@@ -546,6 +560,10 @@ class AgentLoop:
             return 0
         return self.services.jobs.close(verify_workspace=verify_workspace)
 
+    def cancel(self) -> None:
+        """卡 43：请求取消。在下一个 step 边界生效。"""
+        self._cancel.set()
+
     def _abort(
         self,
         turn_id: str,
@@ -555,15 +573,17 @@ class AgentLoop:
         main_completion_tokens: int,
         main_cached_tokens: int,
         started: float,
+        reason: str = "aborted",
     ) -> TurnResult:
-        """Ctrl+C：补齐未完成的工具结果，写 turn_end(aborted)，重启后不需要再 repair。"""
+        """中断/取消：补齐未完成的工具结果，写 turn_end(reason)，重启后不需要再 repair。"""
         repaired = self.log.repair_dangling_calls()
+        label = "任务被取消" if reason == "cancelled" else "用户中断（Ctrl+C）"
         self.log.append(
             "notice",
-            {"text": f"用户中断（Ctrl+C），补齐 {repaired} 条缺失的工具结果", "kind": "aborted"},
+            {"text": f"{label}，补齐 {repaired} 条缺失的工具结果", "kind": reason},
         )
         return self._close(
-            turn_id, steps, "aborted", None, compactions,
+            turn_id, steps, reason, None, compactions,
             main_prompt_tokens, main_completion_tokens, main_cached_tokens, started,
         )
 

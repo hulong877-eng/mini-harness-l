@@ -54,6 +54,7 @@ class Services:
     board: Any = None
     plan: Any = None
     goal: Any = None
+    task_id: str | None = None
     skills: Any = None
     mcp: Any = None
     todo_sink: Callable | None = None

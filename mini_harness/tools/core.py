@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import fnmatch
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -98,6 +99,8 @@ DEFAULT_BUDGETS = {
     "write": 2_000,
     "edit": 2_000,
 }
+
+WRITE_LOCK = threading.Lock()
 
 SIDE_EFFECT_TOOLS = {
     "write", "edit", "apply_patch", "bash", "bash_bg", "job_kill", "present", "board",
@@ -364,7 +367,12 @@ class ToolPipeline:
 
         # ② 执行 + 异常收敛
         try:
-            raw = spec.handler(call.arguments, self.context)
+            if tool_is_write(spec.name, call.arguments):
+                # 卡 43：同一 workspace 的写操作串行，避免两个任务把文件写花
+                with WRITE_LOCK:
+                    raw = spec.handler(call.arguments, self.context)
+            else:
+                raw = spec.handler(call.arguments, self.context)
             is_error = False
         except ToolError as exc:
             raw, is_error = str(exc), True
