@@ -16,6 +16,7 @@ from __future__ import annotations
 
 
 from mini_harness.console import ensure_utf8_stdout
+import os
 import argparse
 import hashlib
 import json
@@ -198,6 +199,13 @@ def run_one(
     batch_id: str = "batch-unknown",
 ) -> dict:
     config = Config.from_env(Path("."), arm=arm)
+    # 卡 46：真实长任务需要更大步数预算与更小窗口，否则压缩永不触发
+    if os.environ.get("MINI_EVAL_MAX_STEPS"):
+        config.max_steps = int(os.environ["MINI_EVAL_MAX_STEPS"])
+    if os.environ.get("MINI_EVAL_WINDOW"):
+        config.context_window = int(os.environ["MINI_EVAL_WINDOW"])
+        config.headroom_tokens = int(os.environ.get("MINI_EVAL_HEADROOM", "8000"))
+        config.output_reserve = int(os.environ.get("MINI_EVAL_RESERVE", "8000"))
     tasks_sha = tasks_sha or tasks_fingerprint()
     out_dir = results_root / arm / task["id"]
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -264,6 +272,9 @@ def run_one(
             "env": env,
             "steps": result.steps,
             "reason": result.reason,
+            "compactions": int(summary.get("compactions", 0) or 0),
+            "compaction_attempts": int(summary.get("compaction_attempts", 0) or 0),
+            "tokens_saved": int(summary.get("tokens_saved", 0) or 0),
             "functional_ok": functional_ok,
             "convention_ok": convention_ok,
             "tampered": tampered,
