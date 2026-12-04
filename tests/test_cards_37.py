@@ -23,7 +23,8 @@ class SpillTokenBudgetTests(unittest.TestCase):
     def test_cjk_output_spills_on_token_budget_not_char(self):
         """20000 个汉字 ≈ 13k token：字符阈值(30k)下不会 spill，token 阈值(8k)下会。"""
         agent = self._agent()
-        command = 'python -c "print(\'字\' * 20000)"'
+        # -X utf8 让子进程 stdout 走 UTF-8：Windows CI 的 cp1252 会拒绝直接 print 汉字
+        command = "python -X utf8 -c \"print('\u5b57' * 20000)\""
         result = agent.pipeline.execute_batch([ToolCall("c1", "bash", {"command": command})])[0]
         self.assertFalse(result.is_error, result.content)
         self.assertIn("spilled", result.content, "CJK 高密度输出必须按 token 触发 spill")
