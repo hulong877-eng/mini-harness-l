@@ -29,25 +29,45 @@ def _sessions_root(workspace: Path) -> Path:
     return workspace / ".mini-harness" / "sessions"
 
 
-def _list_sessions(workspace: Path) -> int:
+def _count_turns(log: Path) -> int:
+    turns = 0
+    try:
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"type": "turn_start"' in line or '"type":"turn_start"' in line:
+                turns += 1
+    except OSError:
+        pass
+    return turns
+
+
+def _list_sessions(workspace: Path, limit: int = 20, offset: int = 0, as_json: bool = False) -> int:
     root = _sessions_root(workspace)
     if not root.is_dir():
-        print("还没有历史会话")
+        print("[]" if as_json else "还没有历史会话")
         return 0
     rows = []
     for directory in sorted(root.iterdir()):
         log = directory / "session.jsonl"
         if not log.is_file():
             continue
-        rows.append((directory.name, log.stat().st_size, log.stat().st_mtime))
-    if not rows:
+        stat = log.stat()
+        rows.append({
+            "id": directory.name,
+            "size": stat.st_size,
+            "turns": _count_turns(log),
+            "last_active": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(stat.st_mtime)),
+        })
+    rows.sort(key=lambda row: row["last_active"], reverse=True)
+    page = rows[offset:offset + limit]
+    if as_json:
+        print(json.dumps(page, ensure_ascii=False))
+        return 0
+    if not page:
         print("还没有历史会话")
         return 0
-    rows.sort(key=lambda row: row[2], reverse=True)
-    print(f"{'id':28s} {'事件大小':>10s}  最后活动")
-    for name, size, mtime in rows:
-        stamp = time.strftime("%m-%d %H:%M", time.localtime(mtime))
-        print(f"{name:28s} {size:10d}  {stamp}")
+    print(f"{'id':28s} {'大小':>8s} {'turns':>6s}  最后活动")
+    for row in page:
+        print(f"{row['id']:28s} {row['size']:8d} {row['turns']:6d}  {row['last_active'][5:16]}")
     return 0
 
 
@@ -243,6 +263,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--arm", default=None, choices=sorted(ARMS))
     parser.add_argument("--mock", action="store_true", help="用离线脚本代替真实模型")
     parser.add_argument("--list", action="store_true", dest="list_sessions")
+    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--json", action="store_true", help="list/export 输出 JSON")
+    parser.add_argument("--export-all", action="store_true")
+    parser.add_argument("--out", default=None, help="--export-all 的输出目录")
     parser.add_argument("--resume", default=None, metavar="ID")
     parser.add_argument("--continue", action="store_true", dest="continue_last")
     parser.add_argument("--session", default=None, metavar="ID")
@@ -296,8 +321,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "trace":
         return _run_trace(workspace, args.session, args.turn, args.json)
 
+    if args.export_all:
+        from .session_index import export_markdown
+
+        out_dir = Path(args.out) if args.out else (workspace / "exports")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        root = _sessions_root(workspace)
+        written = 0
+        if root.is_dir():
+            for directory in sorted(root.iterdir()):
+                log = directory / "session.jsonl"
+                if not log.is_file():
+                    continue
+                (out_dir / f"{directory.name}.md").write_text(export_markdown(log), encoding="utf-8")
+                written += 1
+        print(f"导出了 {written} 个会话到 {out_dir}")
+        return 0
+
     if args.list_sessions:
-        return _list_sessions(workspace)
+        return _list_sessions(workspace, args.limit, args.offset, args.json)
 
     if args.command == "smoke":
         with tempfile.TemporaryDirectory(prefix="mh-smoke-") as tmp:
