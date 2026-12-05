@@ -22,8 +22,22 @@ from mini_harness.webui import Handler, Hub, Settings
 
 class WebUiEndToEnd(unittest.TestCase):
     def setUp(self) -> None:
+        import os
+
         self.dir = Path(tempfile.mkdtemp(prefix="mh-webui-"))
         self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
+        # 绝不能碰用户的真实配置：测试里的 /api/config 会落盘
+        self._old_cfg = os.environ.get("MINI_WEBUI_CONFIG")
+        os.environ["MINI_WEBUI_CONFIG"] = str(self.dir / "webui.json")
+        self.addCleanup(self._restore_cfg)
+
+    def _restore_cfg(self):
+        import os
+
+        if self._old_cfg is None:
+            os.environ.pop("MINI_WEBUI_CONFIG", None)
+        else:
+            os.environ["MINI_WEBUI_CONFIG"] = self._old_cfg
         (self.dir / "note.txt").write_text("原始内容\n", encoding="utf-8")
 
         # 脚本化模型：第一轮要写文件（触发审批），第二轮直接回话

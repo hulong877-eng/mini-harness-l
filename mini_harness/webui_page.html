@@ -8,28 +8,32 @@
 body{margin:0;font:14px/1.65 "Segoe UI","Microsoft YaHei",system-ui;background:var(--bg);color:var(--fg);display:flex;height:100vh;overflow:hidden}
 aside{width:240px;flex:0 0 240px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column}
 .brand{padding:12px 16px;font-weight:600;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
-.tabs{display:flex;border-bottom:1px solid var(--line)}
-.tabs div{flex:1;text-align:center;padding:8px;cursor:pointer;color:var(--dim);font-size:13px}
-.tabs div.on{color:var(--fg);border-bottom:2px solid var(--acc)}
+.sbtabs{display:flex;border-bottom:1px solid var(--line)}
+.sbtabs div{flex:1;text-align:center;padding:8px;cursor:pointer;color:var(--dim);font-size:13px}
+.sbtabs div.on{color:var(--fg);border-bottom:2px solid var(--acc)}
 .new{margin:10px;padding:7px;border:1px solid var(--acc);color:var(--acc);border-radius:8px;text-align:center;cursor:pointer}
 .new:hover{background:#1b2436}
 #list{flex:1;overflow:auto}
-.item{padding:8px 14px;cursor:pointer;border-bottom:1px solid #1c212b}
+.item{padding:8px 14px;cursor:pointer;border-bottom:1px solid #1c212b;border-left:3px solid transparent}
 .item:hover{background:#1b2130}
-.item .id{font-size:11.5px;color:var(--dim)}
-.item .pv{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.item .st{font-size:11px;padding:1px 6px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
-.item.on{background:#1b2430;border-left:3px solid var(--acc)}
-.item .row2{display:flex;justify-content:space-between;align-items:center;gap:6px}
-.item .rel{font-size:11px;color:var(--dim);flex:0 0 auto}
+.item.on{background:#1b2430;border-left-color:var(--acc)}
+.item .row2{display:flex;justify-content:space-between;gap:6px;align-items:center}
 .item .title{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .rel{font-size:11px;color:var(--dim);flex:0 0 auto}
+.item .id{font-size:11px;color:var(--dim)}
 main{flex:1;display:flex;flex-direction:column;min-width:0}
-header{display:flex;gap:10px;align-items:center;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+header{display:flex;gap:10px;align-items:center;padding:9px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+header .ttl{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34%}
 header .ws{color:var(--dim);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 header button{border:1px solid var(--line);background:#1d2330;color:var(--fg);padding:5px 10px;border-radius:7px;cursor:pointer;font:inherit;font-size:13px}
 header button:hover{border-color:var(--acc)}
 .badge{font-size:12px;color:var(--dim);border:1px solid var(--line);padding:2px 8px;border-radius:999px;white-space:nowrap}
-#log{flex:1;overflow:auto;padding:20px 26px 40px}
+.badge.run{color:#9db8ff;border-color:var(--acc)}
+.mtabs{display:flex;gap:16px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+.mtabs div{padding:8px 2px;cursor:pointer;color:var(--dim);font-size:13.5px}
+.mtabs div.on{color:var(--fg);border-bottom:2px solid var(--acc)}
+#log,#trace{flex:1;overflow:auto;padding:20px 26px 40px}
+#trace{display:none}
 .msg{display:flex;gap:10px;margin:16px 0;max-width:860px}
 .avatar{width:26px;height:26px;border-radius:6px;flex:0 0 26px;display:grid;place-items:center;font-size:12px;background:var(--line)}
 .user .avatar{background:#2b3a5c}
@@ -40,10 +44,9 @@ header button:hover{border-color:var(--acc)}
 .body b{color:#fff}
 .body h1,.body h2,.body h3{margin:12px 0 6px;font-size:15px}
 .body ul{margin:6px 0;padding-left:20px}
-.body li{margin:2px 0}
 .tool{margin:8px 0;border:1px solid var(--line);border-radius:8px;background:#12161e;max-width:860px}
 .tool summary{cursor:pointer;padding:6px 10px;color:var(--dim);font-size:13px}
-.tool pre{margin:0;padding:10px;border-top:1px solid var(--line);white-space:pre-wrap;font-size:12.5px;color:#c9d1e0;max-height:300px;overflow:auto}
+.tool pre{margin:0;padding:10px;border-top:1px solid var(--line);white-space:pre-wrap;font-size:12.5px;color:#c9d1e0;max-height:320px;overflow:auto}
 .approval{max-width:860px;margin:12px 0;border:1px solid var(--warn);border-radius:10px;background:#1d1a10;padding:12px}
 .approval .ttl{font-weight:600;margin-bottom:6px}
 .approval pre{background:#0f1117;border:1px solid var(--line);border-radius:8px;padding:10px;white-space:pre-wrap;font-size:12.5px;max-height:220px;overflow:auto;margin:8px 0}
@@ -58,7 +61,8 @@ button.g{border:1px solid var(--line);background:#1d2330;color:var(--fg);border-
 footer{padding:10px 26px 16px;border-top:1px solid var(--line);background:var(--panel)}
 .composer{display:flex;gap:8px;max-width:860px}
 textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;background:#0f1117;color:var(--fg);font:inherit;padding:10px;outline:none;min-height:46px;max-height:170px}
-.composer button{background:var(--acc);border:0;color:#fff;border-radius:10px;padding:0 16px;cursor:pointer;font:inherit}
+#sendbtn{border:0;color:#fff;border-radius:10px;padding:0 18px;cursor:pointer;font:inherit;background:var(--acc);min-width:84px}
+#sendbtn.stop{background:#b62324}
 .notice{margin:8px 0;padding:6px 10px;border-left:3px solid var(--acc);color:var(--dim);font-size:13px;max-width:860px}
 .err{margin:8px 0;padding:8px 10px;border-left:3px solid var(--err);color:#ffb4ae;font-size:13px;max-width:860px}
 .caret{display:inline-block;width:7px;height:15px;background:var(--acc);vertical-align:-2px;animation:b 1s steps(2) infinite}
@@ -73,28 +77,42 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;back
 .card .row{justify-content:flex-end;margin-top:6px}
 .taskline{display:flex;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid #1c212b;font-size:13px}
 .taskline .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl{max-width:900px}
+.tlrow{display:grid;grid-template-columns:64px 90px 1fr;gap:10px;padding:6px 8px;border-bottom:1px solid #1c212b;font-size:12.5px;align-items:start}
+.tlrow .t{color:var(--dim)}
+.tlrow .k{font-weight:600}
+.tlrow.user .k{color:#9db8ff}
+.tlrow.delta .k{color:var(--ok)}
+.tlrow.tool .k{color:var(--warn)}
+.tlrow.tool_result .k{color:var(--dim)}
+.tlrow pre{margin:0;white-space:pre-wrap;color:#c9d1e0;max-height:180px;overflow:auto}
 </style></head><body>
 <aside>
   <div class="brand"><span>mini-harness</span><span class="badge" id="st">空闲</span></div>
-  <div class="tabs">
+  <div class="sbtabs">
     <div class="on" id="tab-sessions" onclick="switchTab('sessions')">会话</div>
     <div id="tab-tasks" onclick="switchTab('tasks')">任务</div>
   </div>
-  <div class="new" id="newbtn" onclick="newSession()">+ 新对话</div>
+  <div class="new" id="newbtn" onclick="newSession()">+ 新会话</div>
   <div id="list"></div>
 </aside>
 <main>
   <header>
-    <span class="ttl" id="sessiontitle" style="font-weight:600;white-space:nowrap">新会话</span>
+    <span class="ttl" id="sessiontitle">新会话</span>
     <span class="ws" id="wslabel">…</span>
-    <button class="g" onclick="stopTurn()" title="中止当前这一轮">■ 停止</button>
+    <span class="badge" id="taskbadge" style="display:none"></span>
     <button onclick="openSettings()">⚙ 设置</button>
   </header>
+  <div class="mtabs">
+    <div class="on" id="mt-chat" onclick="switchMain('chat')">对话</div>
+    <div id="mt-trace" onclick="switchMain('trace')">轨迹</div>
+  </div>
   <div id="log"></div>
+  <div id="trace"><div class="tl" id="tl"></div></div>
   <footer>
     <div class="composer">
       <textarea id="inp" placeholder="说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
-      <button onclick="send()">发送</button>
+      <button id="sendbtn" onclick="primaryAction()">发送</button>
     </div>
   </footer>
 </main>
@@ -102,7 +120,7 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;back
 <div class="modal" id="settings">
   <div class="card">
     <h3>设置</h3>
-    <div class="field"><label>工作区</label><input id="s-ws" placeholder="F:\miniagent\workspace"></div>
+    <div class="field"><label>工作区</label><input id="s-ws"></div>
     <div class="field"><label>模型</label><select id="s-model"></select></div>
     <div class="field"><label>思考强度</label><select id="s-effort"></select></div>
     <div class="field"><label>权限档位</label><select id="s-preset"></select></div>
@@ -112,45 +130,31 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;back
 </div>
 
 <script>
-let cursor=0,busy=false,cur=null,tab='sessions',status={};
-const log=document.getElementById('log'),inp=document.getElementById('inp');
+let cursor=0,busy=false,cur=null,tab='sessions',mainTab='chat',status={},drafts={},viewSession=null;
+const log=document.getElementById('log'),inp=document.getElementById('inp'),sendbtn=document.getElementById('sendbtn');
 const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 
-/* ---- 极简 Markdown：代码块 / 行内代码 / 粗体 / 标题 / 列表 ---- */
 function md(src){
   let h=esc(src||'');
   const blocks=[];
-  h=h.replace(/```(\w*)\n([\s\S]*?)```/g,(m,lang,code)=>{blocks.push(code);return `\u0000${blocks.length-1}\u0000`;});
+  h=h.replace(/```(\w*)\n([\s\S]*?)```/g,(m,l,code)=>{blocks.push(code);return `\u0000${blocks.length-1}\u0000`;});
   h=h.replace(/`([^`\n]+)`/g,'<code>$1</code>');
   h=h.replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>');
   h=h.replace(/^######?\s+(.*)$/gm,'<h3>$1</h3>').replace(/^##\s+(.*)$/gm,'<h2>$1</h2>').replace(/^#\s+(.*)$/gm,'<h1>$1</h1>');
   h=h.replace(/^\s*[-*]\s+(.*)$/gm,'\u0001$1');
-  h=h.split('\n').map(line=>{
-    if(line.startsWith('\u0001'))return '<li>'+line.slice(1)+'</li>';
-    return line;
-  }).join('\n');
+  h=h.split('\n').map(l=>l.startsWith('\u0001')?'<li>'+l.slice(1)+'</li>':l).join('\n');
   h=h.replace(/(<li>[\s\S]*?<\/li>)(?!\s*<li>)/g,'<ul>$1</ul>');
   h=h.replace(/\u0000(\d+)\u0000/g,(m,i)=>'<pre><code>'+esc(blocks[+i])+'</code></pre>');
-  h=h.replace(/\n/g,'<br>');
-  return h;
+  return h.replace(/\n/g,'<br>');
 }
-function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
-function atBottom(){return log.scrollHeight-log.scrollTop-log.clientHeight<90}
-function scroll(){if(atBottom())log.scrollTop=log.scrollHeight}
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const atBottom=()=>log.scrollHeight-log.scrollTop-log.clientHeight<90;
+const scroll=()=>{if(atBottom())log.scrollTop=log.scrollHeight};
 function addUser(t){const m=el('div','msg user');m.append(el('div','avatar','我'));const b=el('div','body');b.textContent=t;m.append(b);log.append(m);scroll()}
 function assistant(){if(cur&&cur.parentNode)return cur;const m=el('div','msg bot');m.append(el('div','avatar','AI'));const b=el('div','body');b.dataset.raw='';m.append(b);log.append(m);cur=b;scroll();return b}
-function addDelta(text){const b=assistant();b.dataset.raw=(b.dataset.raw||'')+text;b.innerHTML=md(b.dataset.raw)}
+function addDelta(t){const b=assistant();b.dataset.raw=(b.dataset.raw||'')+t;b.innerHTML=md(b.dataset.raw)}
 function notice(t){log.append(el('div','notice',t));scroll()}
 function errm(t){log.append(el('div','err',t));scroll()}
-function toolCard(name,args,res){
-  const d=el('details','tool');
-  d.append(el('summary',null,'工具 '+name+(res&&res.is_error?' ✗':'')));
-  let body='';
-  if(args&&Object.keys(args).length)body+='参数：\n'+JSON.stringify(args,null,2)+'\n\n';
-  if(res)body+='结果：\n'+String(res.content||'');
-  d.append(el('pre',null,body||'(无)'));
-  log.append(d);scroll();
-}
 function riskBadge(r){return el('span','risk '+(r||'read'),({danger:'危险',write:'会改文件',exec:'执行命令',read:'只读'})[r]||r)}
 
 function approval(ev){
@@ -159,16 +163,15 @@ function approval(ev){
   if(ev.subject){const d=el('div',null,'对象：'+ev.subject);d.style.fontSize='13px';box.append(d)}
   box.append(el('pre',null,JSON.stringify(ev.arguments,null,2)));
   const row=el('div','row');
-  const mk=(label,outcome,cls)=>{const b=el('button',cls,label);b.onclick=()=>{resolve(ev.id,outcome);box.remove()};return b};
+  const mk=(l,o,c)=>{const b=el('button',c,l);b.onclick=()=>{resolve(ev.id,o);box.remove()};return b};
   row.append(mk('允许（本次）','allowed-once','p'),mk('总是允许','always','g'),mk('拒绝','rejected','g'),mk('本会话全允许','allowed-session','g'));
   box.append(row);log.append(box);scroll();
 }
-async function resolve(id,outcome){await fetch('/api/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,outcome})})}
+const resolve=(id,o)=>fetch('/api/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,outcome:o})});
 function askBox(ev){
   const box=el('div','approval');
   box.append(el('div','ttl','agent 问你：'));box.append(el('div',null,ev.question));
-  const row=el('div','row');
-  const i=el('input');i.placeholder='回答…';
+  const row=el('div','row'),i=el('input');i.placeholder='回答…';
   i.style.cssText='flex:1;background:#0f1117;border:1px solid #242a36;color:#e6e9ef;border-radius:8px;padding:6px 10px;font:inherit';
   const ok=el('button','p','回答');
   ok.onclick=async()=>{await fetch('/api/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:i.value})});box.remove()};
@@ -176,65 +179,87 @@ function askBox(ev){
   row.append(i,ok);box.append(row);log.append(box);scroll();i.focus();
 }
 
-/* 执行细节：拉这一轮的会话日志，把工具名/参数/结果摊开 */
-async function showDetail(sessionId){
-  try{
-    const r=await fetch('/api/session?id='+encodeURIComponent(sessionId));
-    const d=await r.json();
-    const rows=d.events||[];
-    if(!rows.length)return;
-    const box=el('details','tool');
-    box.append(el('summary',null,'这次模型做了什么（'+rows.length+' 条）'));
-    const pre=el('pre');
-    pre.textContent=rows.map(e=>{
-      if(e.kind==='user')return '我: '+e.text;
-      if(e.kind==='delta')return 'AI: '+e.text;
-      if(e.kind==='tool')return '→ '+e.name+' '+JSON.stringify(e.arguments||{});
-      if(e.kind==='tool_result')return '← '+(e.is_error?'ERR ':'')+String(e.content||'').slice(0,400);
-      if(e.kind==='notice')return e.text;
-      return '';
-    }).filter(Boolean).join('\n');
-    box.append(pre);log.append(box);scroll();
-  }catch(e){}
+/* 轨迹 */
+async function renderTrace(){
+  const tl=document.getElementById('tl');
+  const id=(viewSession||status.session)||'';
+  if(!id){tl.innerHTML='';return}
+  const r=await fetch('/api/session?id='+encodeURIComponent(id));
+  const d=await r.json();tl.innerHTML='';
+  (d.events||[]).forEach(e=>{
+    const row=el('div','tlrow '+e.kind);
+    const t=e.ts?new Date(e.ts*1000).toLocaleTimeString('zh-CN',{hour12:false}):'';
+    row.append(el('div','t',t));
+    let k='',body='';
+    if(e.kind==='user'){k='我';body=e.text}
+    else if(e.kind==='delta'){k='AI';body=e.text}
+    else if(e.kind==='tool'){k='工具 →';body=e.name+' '+JSON.stringify(e.arguments||{})}
+    else if(e.kind==='tool_result'){k='← 结果';body=(e.is_error?'[错误] ':'')+String(e.content||'')}
+    else {k='—';body=e.text}
+    row.append(el('div','k',k));
+    const pre=el('pre',null,body);row.append(pre);
+    tl.append(row);
+  });
+  if(!(d.events||[]).length)tl.append(el('div','notice','这个会话还没有记录'));
+}
+function switchMain(t){mainTab=t;
+  document.getElementById('mt-chat').className=t==='chat'?'on':'';
+  document.getElementById('mt-trace').className=t==='trace'?'on':'';
+  document.getElementById('log').style.display=t==='chat'?'block':'none';
+  document.getElementById('trace').style.display=t==='trace'?'block':'none';
+  if(t==='trace')renderTrace();
 }
 
+/* 每个会话独立草稿 */
+const key=()=>viewSession||status.session||'new';
+function restoreDraft(){inp.value=drafts[key()]||'';autosize()}
+function autosize(){inp.style.height='auto';inp.style.height=Math.min(inp.scrollHeight,170)+'px'}
+
+async function primaryAction(){
+  if(busy){await fetch('/api/stop',{method:'POST'});return}
+  await send();
+}
 async function send(){
   const text=inp.value.trim();if(!text||busy)return;
-  inp.value='';inp.style.height='auto';
+  inp.value='';drafts[key()]='';autosize();
   const r=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
-  if(!r.ok)errm('还有一轮没结束，等它跑完或先取消');
+  if(!r.ok)errm('还有一轮没结束，点按钮可以停止');
 }
-async function stopTurn(){await fetch('/api/stop',{method:'POST'});}
 async function switchTab(t){tab=t;
   document.getElementById('tab-sessions').className=t==='sessions'?'on':'';
   document.getElementById('tab-tasks').className=t==='tasks'?'on':'';
   document.getElementById('newbtn').style.display=t==='sessions'?'':'none';
   t==='tasks'?refreshTasks():refreshSessions();
 }
+let sessionSig='';
 async function refreshSessions(){
   if(tab!=='sessions')return;
   const r=await fetch('/api/sessions');const d=await r.json();
+  const sig=JSON.stringify([status.session,(d.sessions||[]).map(s=>[s.id,s.title,s.rel])]);
+  if(sig===sessionSig)return;
+  sessionSig=sig;
   const box=document.getElementById('list');box.innerHTML='';
-  let activeTitle='新会话';
+  let title='新会话';
   (d.sessions||[]).forEach(s=>{
     const div=el('div','item');
-    if(s.id===status.session){div.className='item on';activeTitle=s.title||'新会话'}
+    if(s.id===status.session){div.className='item on';title=s.title||'新会话'}
     const row2=el('div','row2');
     row2.append(el('span','title',s.title||'新会话'));
     row2.append(el('span','rel',s.rel||''));
     div.append(row2);div.append(el('div','id',s.id));
     div.onclick=()=>replay(s.id);box.append(div);
   });
-  document.getElementById('sessiontitle').textContent=activeTitle;
+  document.getElementById('sessiontitle').textContent=title;
 }
 async function refreshTasks(){
   if(tab!=='tasks')return;
   const r=await fetch('/api/tasks');const d=await r.json();
   const box=document.getElementById('list');box.innerHTML='';
   const add=el('div','new','+ 提交后台任务');add.onclick=submitTask;box.append(add);
+  if(!(d.tasks||[]).length)box.append(el('div','notice','还没有任务'));
   (d.tasks||[]).forEach(t=>{
     const line=el('div','taskline');
-    line.append(el('span','st',t.status));
+    line.append(el('span','badge',t.status));
     line.append(el('span','t',t.prompt||t.id));
     if(t.status==='queued'||t.status==='running'){
       const b=el('button','g','取消');b.style.fontSize='11px';
@@ -245,35 +270,34 @@ async function refreshTasks(){
   });
 }
 async function submitTask(){
-  const prompt=window.prompt('后台任务要做什么？');
-  if(!prompt)return;
-  await fetch('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});
+  const p=window.prompt('后台任务要做什么？');if(!p)return;
+  await fetch('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:p})});
   refreshTasks();
 }
 async function newSession(){
   await fetch('/api/newsession',{method:'POST'});
   cursor=0;log.innerHTML='';cur=null;
-  await refresh();
-  document.getElementById('sessiontitle').textContent='新会话';
-  notice('新会话');
+  await refresh();viewSession=status.session;document.getElementById('sessiontitle').textContent='新会话';
+  restoreDraft();notice('新会话');
+  if(mainTab==='trace')renderTrace();
 }
 async function replay(id){
+  viewSession=id;
   const r=await fetch('/api/session?id='+encodeURIComponent(id));const d=await r.json();
   log.innerHTML='';cur=null;
-  const meta=(d.events||[]).find(e=>e.kind==='user');
-  document.getElementById('sessiontitle').textContent=(meta&&meta.text?meta.text.slice(0,30):'新会话');
+  const first=(d.events||[]).find(e=>e.kind==='user');
+  document.getElementById('sessiontitle').textContent=first&&first.text?first.text.slice(0,40):'新会话';
   notice('回放 '+id+'（只读）');
   for(const ev of d.events||[]){
     if(ev.kind==='user')addUser(ev.text);
     else if(ev.kind==='delta')addDelta(ev.text);
-    else if(ev.kind==='tool')toolCard(ev.name,ev.arguments,null);
-    else if(ev.kind==='tool_result')toolCard(ev.name,null,ev);
+    else if(ev.kind==='tool'){const box=el('details','tool');box.append(el('summary',null,'工具 '+ev.name));box.append(el('pre',null,JSON.stringify(ev.arguments||{},null,2)));log.append(box)}
+    else if(ev.kind==='tool_result'){const box=el('details','tool');box.append(el('summary',null,'结果 '+ev.name));box.append(el('pre',null,String(ev.content||'')));log.append(box)}
     else if(ev.kind==='notice')notice(ev.text);
   }
-  cur=null;
+  cur=null;restoreDraft();
+  renderTrace();
 }
-
-/* ---- 设置 ---- */
 function openSettings(){
   document.getElementById('s-ws').value=status.workspace||'';
   fill('s-model',status.models||[],status.model);
@@ -284,40 +308,36 @@ function openSettings(){
   document.getElementById('s-key').value='';
   document.getElementById('settings').classList.add('on');
 }
-function fill(id,items,val){
-  const s=document.getElementById(id);s.innerHTML='';
-  items.forEach(v=>{const o=el('option',null,v||'默认');o.value=v;s.append(o)});
-  s.value=val||'';
-}
+function fill(id,items,val){const s=document.getElementById(id);s.innerHTML='';items.forEach(v=>{const o=el('option',null,v||'默认');o.value=v;s.append(o)});s.value=val||''}
 function closeSettings(){document.getElementById('settings').classList.remove('on')}
 async function saveSettings(){
-  const body={
-    workspace:document.getElementById('s-ws').value.trim(),
-    model:document.getElementById('s-model').value,
-    effort:document.getElementById('s-effort').value,
-    preset:document.getElementById('s-preset').value,
-  };
-  const key=document.getElementById('s-key').value.trim();
-  if(key)body.api_key=key;
+  const body={workspace:document.getElementById('s-ws').value.trim(),model:document.getElementById('s-model').value,
+    effort:document.getElementById('s-effort').value,preset:document.getElementById('s-preset').value};
+  const k=document.getElementById('s-key').value.trim();if(k)body.api_key=k;
   const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!r.ok){errm('保存失败：'+await r.text());return}
-  closeSettings();cursor=0;log.innerHTML='';cur=null;
-  await refresh();notice('设置已保存');
+  closeSettings();cursor=0;log.innerHTML='';cur=null;await refresh();notice('设置已保存');
 }
 
-/* ---- 主循环 ---- */
 async function refresh(){
   const r=await fetch('/api/status');status=await r.json();
   document.getElementById('wslabel').textContent=status.workspace||'';
-  document.getElementById('wslabel').title=status.workspace||'';
+  const badge=document.getElementById('taskbadge');
+  if(status.running_tasks>0){badge.style.display='';badge.className='badge run';badge.textContent=status.running_tasks+' 个后台任务运行中'}
+  else badge.style.display='none';
   refreshSessions();
+}
+function setBusy(v){
+  busy=v;
+  document.getElementById('st').textContent=v?'运行中…':'空闲';
+  sendbtn.textContent=v?'■ 停止':'发送';
+  sendbtn.className=v?'stop':'';
 }
 let pendingDetail=false;
 async function poll(){
   try{
     const r=await fetch('/api/events?since='+cursor);const d=await r.json();
-    cursor=d.next;busy=d.busy;
-    document.getElementById('st').textContent=busy?'运行中…':'空闲';
+    cursor=d.next;setBusy(d.busy);
     for(const ev of d.events){
       if(ev.kind==='user'){addUser(ev.text);setTimeout(refreshSessions,60)}
       else if(ev.kind==='delta')addDelta(ev.text);
@@ -326,15 +346,24 @@ async function poll(){
       else if(ev.kind==='ask')askBox(ev);
       else if(ev.kind==='notice')notice(ev.text);
       else if(ev.kind==='error')errm(ev.message);
-      else if(ev.kind==='done'){cur=null;notice('完成 · '+ev.reason+' · '+ev.steps+' 步 · prompt '+ev.prompt_tokens);pendingDetail=true}
-      else if(ev.kind==='hello'){refreshSessions()}
+      else if(ev.kind==='done'){cur=null;notice('完成 · '+ev.reason+' · '+ev.steps+' 步');pendingDetail=true}
+      else if(ev.kind==='hello'){refresh();viewSession=status.session}
     }
-    if(pendingDetail&&!busy){pendingDetail=false;showDetail(status.session);refreshSessions()}
+    if(pendingDetail&&!busy){pendingDetail=false;refreshSessions();if(mainTab==='trace')renderTrace()}
   }catch(e){}
   setTimeout(poll,150);
 }
-async function refreshTasksLoop(){ if(tab==='tasks')await refreshTasks(); setTimeout(refreshTasksLoop,2000); }
-inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
-inp.addEventListener('input',()=>{inp.style.height='auto';inp.style.height=Math.min(inp.scrollHeight,170)+'px'});
-refresh().then(poll);refreshTasksLoop();
+async function refreshBadges(){
+  try{
+    const s=await (await fetch('/api/status')).json();
+    status.running_tasks=s.running_tasks;status.session=s.session;
+    const b=document.getElementById('taskbadge');
+    if(s.running_tasks>0){b.style.display='';b.className='badge run';b.textContent=s.running_tasks+' 个后台任务运行中'}
+    else b.style.display='none';
+  }catch(e){}
+}
+setInterval(refreshBadges,2000);
+inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();primaryAction()}});
+inp.addEventListener('input',()=>{drafts[key()]=inp.value;autosize()});
+refresh().then(()=>{restoreDraft();poll();});
 </script></body></html>

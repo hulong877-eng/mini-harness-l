@@ -25,25 +25,25 @@ from .runtime import OpenAICompatLLM
 
 # 界面配置落盘：重启后回到同一个工作区/模型/档位
 # 可用环境变量指向别的文件（测试用，避免动用户真实配置）
-CONFIG_PATH = Path(
-    os.environ.get("MINI_WEBUI_CONFIG")
-    or (Path.home() / ".mini-harness" / "webui.json")
-)
+def config_path() -> Path:
+    override = os.environ.get("MINI_WEBUI_CONFIG")
+    return Path(override) if override else (Path.home() / ".mini-harness" / "webui.json")
 DEFAULT_WORKSPACE = Path(r"F:\miniagent\workspace")
 
 
 def load_ui_config() -> dict:
     try:
         # PowerShell 的 UTF8 会带 BOM，必须用 utf-8-sig，否则静默读失败
-        return json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+        return json.loads(config_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
 
 
 def save_ui_config(data: dict) -> None:
     try:
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CONFIG_PATH.write_text(
+        target = config_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
             json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
         )
     except OSError:
@@ -384,15 +384,17 @@ def read_session(workspace: Path, session: str) -> list[dict]:
                     continue
                 kind = event.get("type")
                 payload = event.get("payload") or {}
+                ts = event.get("ts")
                 if kind == "user_message":
-                    rows.append({"kind": "user", "text": str(payload.get("text") or "")})
+                    rows.append({"kind": "user", "ts": ts, "text": str(payload.get("text") or "")})
                 elif kind == "assistant_message":
                     if payload.get("text"):
-                        rows.append({"kind": "delta", "text": str(payload["text"])})
+                        rows.append({"kind": "delta", "ts": ts, "text": str(payload["text"])})
                     for call in payload.get("tool_calls") or []:
                         rows.append(
                             {
                                 "kind": "tool",
+                                "ts": ts,
                                 "name": call.get("name"),
                                 "arguments": call.get("arguments"),
                             }
@@ -401,6 +403,7 @@ def read_session(workspace: Path, session: str) -> list[dict]:
                     rows.append(
                         {
                             "kind": "tool_result",
+                            "ts": ts,
                             "name": payload.get("name"),
                             "content": str(payload.get("content") or "")[:800],
                             "is_error": bool(payload.get("is_error")),
@@ -410,7 +413,8 @@ def read_session(workspace: Path, session: str) -> list[dict]:
                     rows.append(
                         {
                             "kind": "notice",
-                            "text": f"— 回合结束：{payload.get('reason')} · {payload.get('steps')} 步 —",
+                            "ts": ts,
+                            "text": f"回合结束：{payload.get('reason')} · {payload.get('steps')} 步",
                         }
                     )
                 elif kind == "compaction_summary":
@@ -526,6 +530,9 @@ class Handler(BaseHTTPRequestHandler):
                         name: info["label"] for name, info in PRESETS.items()
                     },
                     "has_key": bool(self.hub.settings.api_key),
+                    "running_tasks": sum(
+                        1 for t in self.hub.list_tasks() if t["status"] == "running"
+                    ),
                 }
             )
             return
