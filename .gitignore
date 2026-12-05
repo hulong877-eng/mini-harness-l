@@ -4,3 +4,8 @@
 examples/*/.mini-harness/
 eval/results/
 *.trace.jsonl
+
+*.egg-info/
+build/
+dist/
+.pytest_cache/
