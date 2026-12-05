@@ -256,6 +256,51 @@ def _run_smoke(agent) -> int:
     return 0
 
 
+def _cmd_repair(workspace: Path, session: str | None, rewrite: bool) -> int:
+    """报告坏行、缺结果的调用；可选剔除坏行后重写（先备份）。"""
+    from .log import LogStore
+
+    root = Path(workspace) / ".mini-harness" / "sessions"
+    targets = [root / session] if session else sorted(p for p in root.glob("*") if p.is_dir())
+    problems = 0
+    for directory in targets:
+        log_path = directory / "session.jsonl"
+        if not log_path.is_file():
+            continue
+        store = LogStore(log_path, repair_on_open=False)
+        corrupt = store.corrupt_lines
+        dangling = store.dangling_calls()
+        if not corrupt and not dangling:
+            continue
+        print(f"\n会话 {directory.name}（{log_path}）")
+        for item in corrupt:
+            problems += 1
+            print(f"  坏行 {item['line']}：{item['error']}")
+            print(f"    {item['preview']}")
+        for call in dangling:
+            problems += 1
+            print(f"  缺结果：call_id={call.get('call_id')} tool={call.get('name')}")
+        if dangling:
+            repaired = store.repair_dangling_calls()
+            print(f"  已补 {repaired} 条合成结果")
+        if rewrite and corrupt:
+            backup = log_path.with_suffix(".jsonl.bak")
+            backup.write_bytes(log_path.read_bytes())
+            kept = []
+            with log_path.open("r", encoding="utf-8-sig") as handle:
+                for lineno, line in enumerate(handle, start=1):
+                    if any(item["line"] == lineno for item in corrupt):
+                        continue
+                    kept.append(line if line.endswith("\n") else line + "\n")
+            log_path.write_text("".join(kept), encoding="utf-8")
+            print(f"  已剔除 {len(corrupt)} 行，原文件备份在 {backup.name}")
+    if problems == 0:
+        print("没有发现问题")
+        return 0
+    print(f"\n共 {problems} 处问题")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ensure_utf8_stdout()
     parser = argparse.ArgumentParser(prog="mini_harness", description="mini-harness CLI")
@@ -277,6 +322,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("chat", help="交互模式")
     run_parser = sub.add_parser("run", help="跑一轮就退出")
     run_parser.add_argument("prompt")
+    repair_parser = sub.add_parser("repair", help="检查并修复会话日志（坏行 / 缺结果）")
+    repair_parser.add_argument("--session", help="只处理这个会话 id")
+    repair_parser.add_argument(
+        "--rewrite", action="store_true",
+        help="把坏行剔除后重写日志（先备份原文件为 .bak）",
+    )
     web_parser = sub.add_parser("web", help="本地 Web 前端（浏览器里聊天）")
     web_parser.add_argument("--port", type=int, default=8777)
     web_parser.add_argument("--host", default="127.0.0.1")
@@ -325,6 +376,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{hit.session_id}  {hit.turn_id}  {hit.role:9s}  {hit.snippet}")
         print(f"共 {len(hits)} 条")
         return 0
+
+    if args.command == "repair":
+        return _cmd_repair(workspace, args.session, args.rewrite)
 
     if args.command == "trace":
         return _run_trace(workspace, args.session, args.turn, args.json)

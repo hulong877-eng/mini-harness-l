@@ -106,6 +106,8 @@ class LogStore:
     _cache_blocks: list[Block] | None = None
     meta: dict = field(default_factory=dict)
     pending_intents: list[dict] = field(default_factory=list)
+    # P2-9：坏行要能被查询到（行号 + 原因），不能只往 stderr 打一行
+    corrupt_lines: list[dict] = field(default_factory=list)
     workspace: Path | None = None
 
     def __post_init__(self) -> None:
@@ -183,6 +185,9 @@ class LogStore:
                         )
                     )
                 except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                    self.corrupt_lines.append(
+                        {"line": lineno, "error": str(exc), "preview": line[:120]}
+                    )
                     print(
                         f"[log] skip malformed line {lineno} in {self.path.name}: {exc}",
                         file=sys.stderr,

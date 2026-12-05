@@ -105,6 +105,19 @@ class AgentLoop:
         """卡 36：崩溃前有 intent 没 result 的调用，明确列出"可能已生效"。"""
         # 阶段 0：__post_init__ 已经算过并缓存，这里只读；不再重复调
         # resume_from_intents()（无 workspace 参数会退回 cwd 解析）。
+        corrupt = getattr(self.log, "corrupt_lines", []) or []
+        if corrupt:
+            detail = "; ".join(
+                f"第 {item['line']} 行：{item['error']}" for item in corrupt[:5]
+            )
+            self.log.append(
+                "notice",
+                {
+                    "text": f"日志有 {len(corrupt)} 行损坏已跳过（{detail}）。"
+                    "如行为异常，运行 `python -m mini_harness repair` 查看并修复。",
+                    "kind": "corrupt_log",
+                },
+            )
         pending = list(getattr(self.log, "pending_intents", []) or [])
         if not pending:
             return
