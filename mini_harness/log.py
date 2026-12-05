@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import math
 from datetime import datetime, timezone
 import sys
@@ -205,6 +206,9 @@ class LogStore:
 
     # ---------- 写 ----------
 
+    # 这些事件丢了就恢复不了，必须 fsync 到盘上；其余事件 flush 即可
+    DURABLE_TYPES = {"tool_intent", "turn_end", "compaction_summary"}
+
     def append(self, event_type: str, payload: dict[str, Any]) -> Event:
         event = make_event(self.last_seq() + 1, event_type, payload)
         line = json.dumps(
@@ -219,6 +223,9 @@ class LogStore:
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
             handle.flush()
+            if event_type in self.DURABLE_TYPES:
+                # flush 只把数据交给内核；断电时 intent 可能丢，所以要 fsync
+                os.fsync(handle.fileno())
         self.events.append(event)
         self._cache_seq = -1
         self._cache_blocks = None
