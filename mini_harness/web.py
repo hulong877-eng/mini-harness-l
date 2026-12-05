@@ -1,6 +1,6 @@
 """卡 32：web_search / web_fetch 的 HTTP 后端。
 
-只依赖 urllib（与 runtime 一致，保持零第三方依赖）。
+用 httpx（与 runtime 一致）：连接池 + 明确超时 + 可注入 transport。
 
 外部内容一律当作**不可信数据**：工具输出首行固定贴 notice，
 模型不能把它当指令执行——这是安全边界，不只是格式。
@@ -8,11 +8,10 @@
 
 from __future__ import annotations
 
-import json
 import threading
 import time
-import urllib.error
-import urllib.request
+
+import httpx
 
 SEARCH_TIMEOUT_S = 30.0
 FETCH_TIMEOUT_S = 30.0
@@ -37,6 +36,7 @@ class DeepSeekWebProvider:
         *,
         clock=time.monotonic,
         sleep=time.sleep,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.base_url = (base_url or "https://api.deepseek.com/v1").rstrip("/")
         self.api_key = api_key
@@ -45,6 +45,18 @@ class DeepSeekWebProvider:
         # 可注入的时钟，测试限流时不用真的 sleep
         self._clock = clock
         self._sleep = sleep
+        self._client = httpx.Client(
+            timeout=httpx.Timeout(30.0),
+            limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "User-Agent": "mini-harness",
+            },
+            transport=transport,
+        )
+
+    def close(self) -> None:
+        self._client.close()
 
     def available(self) -> bool:
         return bool(self.api_key)
@@ -57,29 +69,28 @@ class DeepSeekWebProvider:
                 self._sleep(1.0 - elapsed)
             self._last_request = self._clock()
 
-            request = urllib.request.Request(
-                f"{self.base_url}{path}",
-                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self.api_key}",
-                    "User-Agent": "mini-harness",
-                },
-                method="POST",
-            )
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    return json.loads(response.read().decode("utf-8"))
-            except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", errors="replace")
-                if exc.code == 429:
-                    # 限流：明确告诉模型"稍后再试"，不自动重试（重试只会更糟）
-                    raise WebProviderError(
-                        f"rate limited (429), retry later: {body[:300]}"
-                    ) from exc
-                raise WebProviderError(f"HTTP {exc.code}: {body[:400]}") from exc
-            except (urllib.error.URLError, TimeoutError) as exc:
+                response = self._client.post(
+                    f"{self.base_url}{path}", json=payload, timeout=httpx.Timeout(timeout)
+                )
+            except httpx.TimeoutException as exc:
+                raise WebProviderError(f"request timeout: {exc}") from exc
+            except httpx.TransportError as exc:
                 raise WebProviderError(f"request failed: {exc}") from exc
+
+            if response.status_code == 429:
+                # 限流：明确告诉模型"稍后再试"，不自动重试（重试只会更糟）
+                raise WebProviderError(
+                    f"rate limited (429), retry later: {response.text[:300]}"
+                )
+            if response.status_code >= 400:
+                raise WebProviderError(
+                    f"HTTP {response.status_code}: {response.text[:400]}"
+                )
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise WebProviderError(f"invalid JSON response: {exc}") from exc
 
     def search(self, queries: list[str], count: int) -> list[dict]:
         count = max(1, min(int(count), 10))

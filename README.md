@@ -7,7 +7,11 @@
 单机本地运行的 Agent 内核。不是平台、不是产品——是模型和工具之间那一层：
 主循环、工具管线、审批、记忆、压缩、崩溃一致性、可观测、评测。
 
-零第三方依赖（只用 Python 标准库），Python ≥ 3.11。
+依赖：`pydantic`（事件载荷与配置校验）、`httpx`（HTTP 客户端）；Python ≥ 3.11。
+
+```sh
+pip install -e .        # 或 pip install pydantic httpx
+```
 
 ---
 

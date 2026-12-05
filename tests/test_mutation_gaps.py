@@ -1,4 +1,4 @@
-"""变异测试台暴露出的六个测试缺口。
+﻿"""变异测试台暴露出的六个测试缺口。
 
 每个用例都对应 `scratch/mutation_and_fuzz.py` 里一个曾经存活的变异体：
 没有被覆盖的行为 = 可以被随意改掉而不被发现的代码。
@@ -6,12 +6,11 @@
 
 from __future__ import annotations
 
-import io
 import tempfile
 import unittest
-import urllib.error
+
+import httpx
 from pathlib import Path
-from unittest import mock
 
 from mini_harness import (
     Compactor,
@@ -118,24 +117,21 @@ class CheckpointPreambleTests(unittest.TestCase):
 class RetryClassificationTests(unittest.TestCase):
     """M19：把 400 加进可重试集合后，测试必须发现——要测工厂，不能只测 LLMFinalError。"""
 
-    def _client(self) -> OpenAICompatLLM:
-        return OpenAICompatLLM("https://example.invalid/v1", "k", "m")
+    def _client(self, status: int, body: bytes = b"bad") -> OpenAICompatLLM:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(status, content=body)
+
+        return OpenAICompatLLM(
+            "https://example.invalid/v1", "k", "m", transport=httpx.MockTransport(handler)
+        )
 
     def test_http_400_raises_final_error(self):
-        error = urllib.error.HTTPError(
-            "https://example.invalid/v1", 400, "bad request", {}, io.BytesIO(b"bad")
-        )
-        with mock.patch("urllib.request.urlopen", side_effect=error):
-            with self.assertRaises(LLMFinalError):
-                self._client().complete([{"role": "user", "content": "hi"}])
+        with self.assertRaises(LLMFinalError):
+            self._client(400).complete([{"role": "user", "content": "hi"}])
 
     def test_http_429_raises_retryable_error(self):
-        error = urllib.error.HTTPError(
-            "https://example.invalid/v1", 429, "slow down", {}, io.BytesIO(b"slow")
-        )
-        with mock.patch("urllib.request.urlopen", side_effect=error):
-            with self.assertRaises(Exception) as caught:
-                self._client().complete([{"role": "user", "content": "hi"}])
+        with self.assertRaises(Exception) as caught:
+            self._client(429, b"slow").complete([{"role": "user", "content": "hi"}])
         self.assertTrue(getattr(caught.exception, "retryable", False))
 
 

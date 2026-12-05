@@ -13,13 +13,13 @@ from __future__ import annotations
 import json
 import os
 import time
-import urllib.error
-import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 from typing import Any, Protocol
+
+import httpx
 
 from .log import Message
 
@@ -207,7 +207,13 @@ class LLM(Protocol):
 
 
 class OpenAICompatLLM:
-    """最小 OpenAI 兼容客户端。只依赖 urllib。"""
+    """OpenAI 兼容客户端（httpx）。
+
+    用 httpx 而不是 urllib，换来三件事：
+    - 连接池复用（长会话不会每次握手）；
+    - 统一的超时拆分与异常类型；
+    - 可用 `transport=` 注入 MockTransport，测试不再 patch 全局 urlopen。
+    """
 
     def __init__(
         self,
@@ -217,6 +223,7 @@ class OpenAICompatLLM:
         temperature: float = 0.0,
         timeout_s: float = 180.0,
         reasoning_effort: str | None = None,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -227,6 +234,43 @@ class OpenAICompatLLM:
         self.reasoning_effort = reasoning_effort
         # R2：响应体里的真实模型名，用来发现"请求的模型"与"服务的模型"不一致。
         self.last_model: str | None = None
+        self._client = httpx.Client(
+            timeout=httpx.Timeout(timeout_s),
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            transport=transport,
+        )
+
+    def close(self) -> None:
+        self._client.close()
+
+    def __enter__(self) -> "OpenAICompatLLM":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _post_json(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            response = self._client.post(
+                f"{self.base_url}/chat/completions", json=payload
+            )
+        except httpx.TimeoutException as exc:
+            raise LLMError(f"timeout after {self.timeout_s:.0f}s: {exc}") from exc
+        except httpx.TransportError as exc:
+            raise LLMError(f"transport error: {exc}") from exc
+        if response.status_code >= 400:
+            detail = response.text[:500]
+            error_cls = (
+                LLMError if response.status_code in RETRYABLE_STATUS else LLMFinalError
+            )
+            raise error_cls(
+                f"HTTP {response.status_code}: {detail}", status=response.status_code
+            )
+        try:
+            return response.json()
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise LLMError(f"invalid JSON response: {exc}") from exc
 
     def complete(
         self,
@@ -253,26 +297,7 @@ class OpenAICompatLLM:
         if on_text is not None:
             return self._stream(payload, on_text)
 
-        request = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
-                body = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:500]
-            error_cls = LLMError if exc.code in RETRYABLE_STATUS else LLMFinalError
-            raise error_cls(f"HTTP {exc.code}: {detail}", status=exc.code) from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise LLMError(str(exc)) from exc
-        except json.JSONDecodeError as exc:
-            raise LLMError(f"invalid JSON response: {exc}") from exc
+        body = self._post_json(payload)
 
         self.last_model = body.get("model") or self.model
         try:
@@ -309,25 +334,31 @@ class OpenAICompatLLM:
     ) -> LLMResponse:
         """SSE 逐行解析：文本增量实时回调，tool_calls 按 index 累积。"""
         payload = {**payload, "stream": True, "stream_options": {"include_usage": True}}
-        request = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-                "Accept": "text/event-stream",
-            },
-            method="POST",
-        )
         text_parts: list[str] = []
         slots: dict[int, dict[str, str]] = {}
         usage: dict[str, Any] = {}
         self.last_model = self.model
 
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
-                for raw in response:
-                    line = raw.decode("utf-8", errors="replace").strip()
+            with self._client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                json=payload,
+                headers={"Accept": "text/event-stream"},
+            ) as response:
+                if response.status_code >= 400:
+                    detail = response.read().decode("utf-8", errors="replace")[:500]
+                    error_cls = (
+                        LLMError
+                        if response.status_code in RETRYABLE_STATUS
+                        else LLMFinalError
+                    )
+                    raise error_cls(
+                        f"HTTP {response.status_code}: {detail}",
+                        status=response.status_code,
+                    )
+                for line in response.iter_lines():
+                    line = line.strip()
                     if not line or not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
@@ -357,12 +388,12 @@ class OpenAICompatLLM:
                                 slot["name"] = function["name"]
                             if function.get("arguments"):
                                 slot["arguments"] += function["arguments"]
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:500]
-            error_cls = LLMError if exc.code in RETRYABLE_STATUS else LLMFinalError
-            raise error_cls(f"HTTP {exc.code}: {detail}", status=exc.code) from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise LLMError(str(exc)) from exc
+        except LLMError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise LLMError(f"timeout after {self.timeout_s:.0f}s: {exc}") from exc
+        except httpx.TransportError as exc:
+            raise LLMError(f"transport error: {exc}") from exc
 
         calls: list[ToolCall] = []
         for index in sorted(slots):
