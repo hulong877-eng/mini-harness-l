@@ -55,13 +55,18 @@ class RepeatGuard:
     def __init__(
         self,
         thresholds: tuple[int, ...] = (3, 5, 8),
-        restart_after: tuple[str, ...] = ("bash",),
+        hard_limit: int = 8,
+        # 只豁免"轮询"类工具：它们本来就该被反复调用。
+        # bash 必须**不**豁免——实测过一次 148 次重复 bash 把上下文撑到 14M token。
+        restart_after: tuple[str, ...] = ("job_output", "job_list", "job_wait"),
         preview_chars: int = 500,
         window_size: int = 8,
         window_threshold: int = 3,
     ) -> None:
         if not thresholds:
             raise ValueError("thresholds must not be empty")
+        if hard_limit < max(thresholds):
+            raise ValueError("hard_limit must be >= max(thresholds)")
         for value in thresholds:
             if not isinstance(value, int) or value < 2:
                 raise ValueError(f"invalid threshold {value}: must be int >= 2")
@@ -72,6 +77,9 @@ class RepeatGuard:
         if window_size < 2 or window_threshold < 2 or window_threshold > window_size:
             raise ValueError("invalid window configuration")
         self.thresholds = tuple(sorted(thresholds))
+        self.hard_limit = hard_limit
+        # 达到 hard_limit 时置位；循环据此中止本轮（"无进展熔断"）
+        self.hard_stop: str | None = None
         self.restart_after = set(restart_after)
         self.preview_chars = preview_chars
         self.window_size = window_size
@@ -107,6 +115,10 @@ class RepeatGuard:
         window.append(key)
         window_count = sum(1 for item in window if item == key)
 
+        if count >= self.hard_limit and self.hard_stop is None:
+            self.hard_stop = (
+                f"连续 {count} 次调用同一个 {tool_name}（参数完全相同），判定为无进展。"
+            )
         if count in self.thresholds:
             self.events.append({"tool": tool_name, "count": count, "channel": "consecutive"})
             if count == self.thresholds[0]:

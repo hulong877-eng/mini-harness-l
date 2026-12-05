@@ -228,7 +228,8 @@ class CoreProvider(Provider):
         )
         compactor = Compactor(config=s.config, log=log, llm=model)
         tracer = Tracer(path=state / "traces" / f"{s.config.run_id}.jsonl", run_id=s.config.run_id)
-        guard = RepeatGuard(restart_after=("bash",))
+        # 不再把 bash 当"轮询工具"豁免：实测 148 次重复 bash 把上下文撑到 14M token。
+        guard = RepeatGuard()
 
         return {
             "shell": shell,

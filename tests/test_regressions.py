@@ -340,7 +340,9 @@ class AssemblyTests(unittest.TestCase):
     def test_wiring_matches_design(self):
         config = Config(workspace=self.dir, arm="DpC")
         agent = build_agent(config, llm=MockLLM([LLMResponse(text="ok")]))
-        self.assertEqual(agent.guard.restart_after, {"bash"})
+        # 只豁免轮询类工具：bash 重复必须能被熔断（实测 148 次撑到 14M token）
+        self.assertEqual(set(agent.guard.restart_after), {"job_output", "job_list", "job_wait"})
+        self.assertNotIn("bash", agent.guard.restart_after)
         self.assertEqual(agent.config.doc_mode, "persistent")
         self.assertIn(config.run_id, str(agent.tracer.path))
         self.assertEqual(agent.approval.policy, "ask")

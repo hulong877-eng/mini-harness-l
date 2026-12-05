@@ -380,6 +380,14 @@ class AgentLoop:
                 )
                 if reminder:
                     self.log.append("notice", {"text": reminder, "kind": "repeat_reminder"})
+                if self.guard.hard_stop:
+                    # 无进展熔断：同一调用重复到上限，继续跑只会烧 token。
+                    # _abort 会写一条 kind=no_progress 的 notice，这里不重复写。
+                    return self._abort(
+                        turn_id, steps, compactions, main_prompt_tokens,
+                        main_completion_tokens, main_cached_tokens, started,
+                        reason="no_progress",
+                    )
 
         notice = (
             f"达到最大步数（{self.config.max_steps}），本轮未完成。"
@@ -574,7 +582,10 @@ class AgentLoop:
     ) -> TurnResult:
         """中断/取消：补齐未完成的工具结果，写 turn_end(reason)，重启后不需要再 repair。"""
         repaired = self.log.repair_dangling_calls()
-        label = "任务被取消" if reason == "cancelled" else "用户中断（Ctrl+C）"
+        label = {
+            "cancelled": "任务被取消",
+            "no_progress": "无进展熔断（同一调用重复到上限）",
+        }.get(reason, "用户中断（Ctrl+C）")
         self.log.append(
             "notice",
             {"text": f"{label}，补齐 {repaired} 条缺失的工具结果", "kind": reason},
