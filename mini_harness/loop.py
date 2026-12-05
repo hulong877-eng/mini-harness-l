@@ -90,6 +90,8 @@ class AgentLoop:
         )
         self._turn_counter = 0
         self._cancel = threading.Event()
+        # 每轮只允许一次"超限 -> 压缩 -> 重试"，避免死循环
+        self._overflow_retry: list[bool] = [False]
         # 工具层要能感知取消（bash 长命令不必等超时）
         self.pipeline.context.cancel = self._cancel
         self._doc_logged = any(
@@ -180,6 +182,7 @@ class AgentLoop:
         self.log.append("user_message", payload)
         # 用户插话改变上下文：跨用户消息的重复不算循环。
         self.guard.reset(self.agent_key)
+        self._overflow_retry = [False]
 
         started = time.perf_counter()
         self._turn_started = started
@@ -276,6 +279,7 @@ class AgentLoop:
                     tools,
                     max_tokens=self.config.max_output_tokens,
                     on_text=stream_callback,
+                    overflow_retry=self._overflow_retry,
                 )
             except KeyboardInterrupt:
                 return self._abort(
@@ -404,12 +408,20 @@ class AgentLoop:
 
     # ---------- 内部 ----------
 
+    @staticmethod
+    def _is_context_overflow(exc: Exception) -> bool:
+        text = str(exc).lower()
+        if "400" not in text and "context" not in text:
+            return False
+        return any(word in text for word in ("context", "maximum", "too long", "length"))
+
     def _complete_with_retry(
         self,
         messages: list[dict],
         tools: list[dict],
         max_tokens: int | None = None,
         on_text=None,
+        overflow_retry: list[bool] | None = None,
     ):
         last_error: Exception | None = None
         for attempt in range(self.config.max_retries + 1):
@@ -418,6 +430,25 @@ class AgentLoop:
                     messages, tools, max_tokens=max_tokens, purpose="main", on_text=on_text
                 )
             except LLMError as exc:
+                # 上下文超限：强制压缩一次，再用新上下文重试一次
+                if (
+                    overflow_retry is not None
+                    and not overflow_retry[0]
+                    and self._is_context_overflow(exc)
+                    and self.config.compaction_enabled
+                ):
+                    overflow_retry[0] = True
+                    forced = self.compactor.compact_if_needed(
+                        "overflow", turn_id=None, force=True
+                    )
+                    self.log.append(
+                        "notice",
+                        {
+                            "text": f"上下文超限（{exc}）；已强制压缩一次并重试",
+                            "kind": "context_overflow",
+                        },
+                    )
+                    continue
                 last_error = exc
                 # B6：确定性失败不重试。
                 if not exc.retryable or attempt >= self.config.max_retries:

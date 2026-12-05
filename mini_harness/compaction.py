@@ -120,6 +120,7 @@ class Compactor:
         turn_id: str | None = None,
         overhead: int = 0,
         baseline: int = 0,
+        force: bool = False,
     ) -> dict[str, Any] | None:
         if not self.config.compaction_enabled:
             return None
@@ -128,11 +129,15 @@ class Compactor:
         # baseline = 上一次请求的真实 prompt_tokens。估算对代码/JSON 低估 ~25%，
         # 只用估算会让阈值永远等不到（实测 surface 878 vs api 3959）。
         estimate_before = max(self.log.estimate_tokens() + max(0, overhead), baseline)
-        if estimate_before <= self.config.threshold_tokens:
+        if not force and estimate_before <= self.config.threshold_tokens:
             return None
         # 退避：上次摘要被收缩校验打回后，等上下文再涨 2k 才重试，
         # 否则每一步都白调一次摘要模型。
-        if self._blocked_until is not None and estimate_before < self._blocked_until:
+        if (
+            not force
+            and self._blocked_until is not None
+            and estimate_before < self._blocked_until
+        ):
             return None
 
         pruned = self._prune()
