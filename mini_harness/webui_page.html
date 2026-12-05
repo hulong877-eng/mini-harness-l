@@ -83,6 +83,13 @@ function scroll(){log.scrollTop=log.scrollHeight}
 function addUser(t){const m=el('div','msg user');m.append(el('div','avatar','我'));const b=el('div','body');b.textContent=t;m.append(b);log.append(m);scroll()}
 function assistant(){if(cur&&cur.parentNode)return cur;const m=el('div','msg bot');m.append(el('div','avatar','AI'));const b=el('div','body');m.append(b);log.append(m);cur=b;scroll();return b}
 function notice(t){log.append(el('div','notice',t));scroll()}
+function toolCard(name,args,result){
+  const d=el('details','tool');
+  const summary='工具 '+name+(result&&result.is_error?' ✗':'');
+  d.append(el('summary',null,summary));
+  const pre=el('pre',null,(args?('参数：'+JSON.stringify(args,null,2)+'\n\n'):'')+(result?String(result.content||''):''));
+  d.append(pre);log.append(d);scroll();
+}
 function errm(t){log.append(el('div','err',t));scroll()}
 function riskBadge(r){const s=el('span','risk '+(r||'read'),({danger:'危险',write:'会改文件',exec:'执行命令',read:'只读'})[r]||r);return s}
 
@@ -158,8 +165,23 @@ async function refreshSessions(){
   const box=document.getElementById('sessions');box.innerHTML='';
   (d.sessions||[]).forEach(s=>{
     const div=el('div','sess');div.append(el('div','id',s.id));div.append(el('div','pv',s.preview||'(空)'));
+    div.onclick=()=>replay(s.id);
     box.append(div);
   });
+}
+async function replay(id){
+  const r=await fetch('/api/session?id='+encodeURIComponent(id));const d=await r.json();
+  log.innerHTML='';cur=null;
+  notice('回放会话 '+id+'（只读）');
+  let pendingArgs=null;
+  for(const ev of d.events||[]){
+    if(ev.kind==='user')addUser(ev.text);
+    else if(ev.kind==='delta'){const b=assistant();b.textContent+=ev.text}
+    else if(ev.kind==='tool'){toolCard(ev.name,ev.arguments,null);pendingArgs=ev.arguments}
+    else if(ev.kind==='tool_result'){toolCard(ev.name,null,ev)}
+    else if(ev.kind==='notice')notice(ev.text);
+  }
+  cur=null;
 }
 async function refresh(){
   const r=await fetch('/api/status');status=await r.json();

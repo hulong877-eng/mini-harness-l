@@ -88,8 +88,8 @@ class Hub:
         config.model = self.settings.model
         config.workspace = Path(self.settings.workspace)
         config.bash_policy_override = preset["bash_policy"]
-        # 不用流式：这套端点流式曾整轮不返回；先拿完整回复更稳
-        config.stream = False
+        # 流式：端点实测 0.9s 内就有增量；之前"卡住"是 capture 扫盘，不是流式
+        config.stream = True
         header: dict[str, Any] = {}
         llm = None
         if self.settings.api_key:
@@ -99,6 +99,8 @@ class Hub:
                 model=self.settings.model,
                 reasoning_effort=self.settings.effort or None,
             )
+        if not self.settings.session_id:
+            self.settings.session_id = _session_id()
         agent = build_agent(
             config,
             llm=llm,
@@ -110,7 +112,7 @@ class Hub:
         )
         self.config = config
         self.agent = agent
-        self.session_id = self.settings.session_id or _session_id()
+        self.session_id = self.settings.session_id
         self.push("hello", {"session": self.session_id})
 
     def rebuild(self, **changes) -> None:
@@ -145,6 +147,7 @@ class Hub:
     # ---------- 回调 ----------
 
     def _on_text(self, piece: str) -> None:
+        self._streamed = True
         self.push("delta", {"text": piece})
 
     def _answerer(self, request: ApprovalRequest) -> str:
@@ -201,6 +204,7 @@ class Hub:
             if self.busy:
                 return False
             self.busy = True
+        self._streamed = False
         self.push("user", {"text": text})
         threading.Thread(target=self._run, args=(text,), daemon=True).start()
         return True
@@ -208,7 +212,7 @@ class Hub:
     def _run(self, text: str) -> None:
         try:
             result = self.agent.run_turn(text)
-            if result.final_text:
+            if result.final_text and not getattr(self, "_streamed", False):
                 self.push("delta", {"text": result.final_text})
             self.push(
                 "done",
@@ -279,6 +283,59 @@ def _risk_of(tool: str, arguments: dict | None) -> str:
         dangerous = ("rm ", "del ", "format", "shutdown", "git push", ">", "Remove-Item")
         return "danger" if any(token in command for token in dangerous) else "exec"
     return "write" if tool_is_write(tool, args) else "read"
+
+
+def read_session(workspace: Path, session: str) -> list[dict]:
+    """把一次会话的日志投影成前端能渲染的事件流（只读回放）。"""
+    if not session or "/" in session or "\\" in session or ".." in session:
+        return []
+    log = Path(workspace) / ".mini-harness" / "sessions" / session / "session.jsonl"
+    if not log.is_file():
+        return []
+    rows: list[dict] = []
+    try:
+        with log.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                kind = event.get("type")
+                payload = event.get("payload") or {}
+                if kind == "user_message":
+                    rows.append({"kind": "user", "text": str(payload.get("text") or "")})
+                elif kind == "assistant_message":
+                    if payload.get("text"):
+                        rows.append({"kind": "delta", "text": str(payload["text"])})
+                    for call in payload.get("tool_calls") or []:
+                        rows.append(
+                            {
+                                "kind": "tool",
+                                "name": call.get("name"),
+                                "arguments": call.get("arguments"),
+                            }
+                        )
+                elif kind == "tool_result":
+                    rows.append(
+                        {
+                            "kind": "tool_result",
+                            "name": payload.get("name"),
+                            "content": str(payload.get("content") or "")[:800],
+                            "is_error": bool(payload.get("is_error")),
+                        }
+                    )
+                elif kind == "turn_end":
+                    rows.append(
+                        {
+                            "kind": "notice",
+                            "text": f"— 回合结束：{payload.get('reason')} · {payload.get('steps')} 步 —",
+                        }
+                    )
+                elif kind == "compaction_summary":
+                    rows.append({"kind": "notice", "text": "— 发生了一次上下文压缩 —"})
+    except OSError:
+        return []
+    return rows
 
 
 def list_sessions(workspace: Path) -> list[dict]:
@@ -373,6 +430,10 @@ class Handler(BaseHTTPRequestHandler):
                     "has_key": bool(self.hub.settings.api_key),
                 }
             )
+            return
+        if parsed.path == "/api/session":
+            session = parse_qs(parsed.query).get("id", [""])[0]
+            self._json({"events": read_session(Path(self.hub.settings.workspace), session)})
             return
         if parsed.path == "/api/sessions":
             self._json({"sessions": list_sessions(Path(self.hub.settings.workspace))})
