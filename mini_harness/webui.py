@@ -68,7 +68,8 @@ class PendingApproval:
 
 
 class Hub:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, llm: Any = None) -> None:
+        self.injected_llm = llm
         self.settings = settings
         self.lock = threading.Lock()
         self.events: list[dict[str, Any]] = []
@@ -90,9 +91,8 @@ class Hub:
         config.bash_policy_override = preset["bash_policy"]
         # 流式：端点实测 0.9s 内就有增量；之前"卡住"是 capture 扫盘，不是流式
         config.stream = True
-        header: dict[str, Any] = {}
-        llm = None
-        if self.settings.api_key:
+        llm = self.injected_llm
+        if llm is None and self.settings.api_key:
             llm = OpenAICompatLLM(
                 base_url=config.base_url,
                 api_key=self.settings.api_key,
