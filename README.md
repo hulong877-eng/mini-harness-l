@@ -27,7 +27,7 @@ python -m eval.calibrate --offline
 ```sh
 export MINI_API_KEY=sk-xxx
 export MINI_API_BASE=https://api.deepseek.com/v1   # 可换成别家
-export MINI_MODEL=deepseek-chat
+export MINI_MODEL=deepseek-flash
 
 python -m mini_harness run "把 README 第一行改成标题"
 python -m mini_harness chat          # 流式；# 写约定 /compact 压缩 /plan 计划 /ok 批准
