@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -21,6 +22,33 @@ from urllib.parse import parse_qs, urlparse
 from . import Config, build_agent
 from .approval import ApprovalRequest
 from .runtime import OpenAICompatLLM
+
+# 界面配置落盘：重启后回到同一个工作区/模型/档位
+# 可用环境变量指向别的文件（测试用，避免动用户真实配置）
+CONFIG_PATH = Path(
+    os.environ.get("MINI_WEBUI_CONFIG")
+    or (Path.home() / ".mini-harness" / "webui.json")
+)
+DEFAULT_WORKSPACE = Path(r"F:\miniagent\workspace")
+
+
+def load_ui_config() -> dict:
+    try:
+        # PowerShell 的 UTF8 会带 BOM，必须用 utf-8-sig，否则静默读失败
+        return json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ui_config(data: dict) -> None:
+    try:
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
+
 
 DEFAULT_MODELS = ["deepseek-flash", "deepseek-chat", "deepseek-v4-pro"]
 EFFORTS = ["", "low", "medium", "high"]
@@ -126,6 +154,14 @@ class Hub:
                 old.close()
             except Exception:  # noqa: BLE001
                 pass
+        save_ui_config(
+            {
+                "workspace": self.settings.workspace,
+                "model": self.settings.model,
+                "effort": self.settings.effort,
+                "preset": self.settings.preset,
+            }
+        )
         self.push("notice", {"text": "已切换到 " + str(self.settings.workspace)})
 
     # ---------- 事件 ----------
@@ -532,13 +568,20 @@ def serve(
     model: str | None = None,
     arm: str | None = None,
 ) -> int:
+    saved = load_ui_config()
+    chosen = Path(saved.get("workspace") or workspace or DEFAULT_WORKSPACE)
+    if not chosen.is_dir():
+        chosen.mkdir(parents=True, exist_ok=True)
+    workspace = chosen
     config = Config.from_env(Path(workspace), arm=arm)
     if not config.api_key:
         print("缺少 MINI_API_KEY", flush=True)
         return 2
     settings = Settings(
         workspace=str(Path(workspace).resolve()),
-        model=model or config.model,
+        model=model or saved.get("model") or config.model,
+        effort=saved.get("effort") or "",
+        preset=saved.get("preset") or "workspace",
         api_key=config.api_key,
     )
     hub = Hub(settings)

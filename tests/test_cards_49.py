@@ -154,5 +154,54 @@ class WebUiEndToEnd(unittest.TestCase):
         self.assertIn("api/events", html)
 
 
+class UiConfigPersistenceTests(unittest.TestCase):
+    """界面配置必须能跨重启：工作区固定在文件里，而不是命令行参数。"""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="mh-uicfg-"))
+        self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
+        self.cfg = self.dir / "webui.json"
+        import os
+
+        self._old = os.environ.get("MINI_WEBUI_CONFIG")
+        os.environ["MINI_WEBUI_CONFIG"] = str(self.cfg)
+        import importlib
+
+        import mini_harness.webui as webui
+
+        self.webui = importlib.reload(webui)
+
+    def tearDown(self) -> None:
+        import os
+
+        if self._old is None:
+            os.environ.pop("MINI_WEBUI_CONFIG", None)
+        else:
+            os.environ["MINI_WEBUI_CONFIG"] = self._old
+        import importlib
+
+        import mini_harness.webui as webui
+
+        importlib.reload(webui)
+
+    def test_roundtrip(self):
+        self.webui.save_ui_config({"workspace": r"F:\miniagent\workspace", "model": "m"})
+        self.assertEqual(
+            self.webui.load_ui_config()["workspace"], r"F:\miniagent\workspace"
+        )
+
+    def test_bom_is_tolerated(self):
+        # PowerShell 的 UTF8 会写 BOM；读失败过一次，必须钉住
+        self.cfg.write_bytes(
+            '\ufeff{"workspace": "F:\\\\miniagent\\\\workspace"}'.encode("utf-8")
+        )
+        self.assertEqual(
+            self.webui.load_ui_config()["workspace"], r"F:\miniagent\workspace"
+        )
+
+    def test_missing_file_is_empty_not_crash(self):
+        self.assertEqual(self.webui.load_ui_config(), {})
+
+
 if __name__ == "__main__":
     unittest.main()
