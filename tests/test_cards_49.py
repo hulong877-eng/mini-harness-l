@@ -147,6 +147,25 @@ class WebUiEndToEnd(unittest.TestCase):
     def test_unknown_session_id_is_empty_not_error(self):
         self.assertEqual(self._get("/api/session?id=../etc")["events"], [])
 
+
+    def test_empty_session_is_titled_new_session(self):
+        """新建的会话没有内容时，标题必须是"新会话"，不能是空。"""
+        sessions = self._get("/api/sessions")["sessions"]
+        self.assertTrue(sessions)
+        self.assertEqual(sessions[0]["title"], "新会话")
+        self.assertIn("rel", sessions[0])
+
+    def test_title_becomes_first_message(self):
+        """发一句话之后，标题从"新会话"变成那句话。"""
+        self._post("/api/send", {"text": "这句话应该成为标题"})
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            sessions = self._get("/api/sessions")["sessions"]
+            if sessions and sessions[0]["title"] == "这句话应该成为标题":
+                return
+            time.sleep(0.1)
+        self.fail("标题没有更新：" + str(sessions[0]["title"]))
+
     def test_page_is_served(self):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=10) as r:
             html = r.read().decode()

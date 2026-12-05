@@ -420,6 +420,18 @@ def read_session(workspace: Path, session: str) -> list[dict]:
     return rows
 
 
+def _rel_time(stamp: float) -> str:
+    """会话列表里的相对时间，跟 DSH 一样用"刚刚 / N 分钟前"。"""
+    delta = max(0.0, time.time() - stamp)
+    if delta < 60:
+        return "刚刚"
+    if delta < 3600:
+        return f"{int(delta // 60)} 分钟前"
+    if delta < 86400:
+        return f"{int(delta // 3600)} 小时前"
+    return f"{int(delta // 86400)} 天前"
+
+
 def list_sessions(workspace: Path) -> list[dict]:
     root = Path(workspace) / ".mini-harness" / "sessions"
     if not root.is_dir():
@@ -442,11 +454,15 @@ def list_sessions(workspace: Path) -> list[dict]:
                         break
         except OSError:
             pass
+        mtime = entry.stat().st_mtime
         rows.append(
             {
                 "id": entry.name,
-                "mtime": entry.stat().st_mtime,
+                # 没有内容就叫"新会话"，有内容用第一句当标题（同 DSH）
+                "title": preview or "新会话",
                 "preview": preview,
+                "mtime": mtime,
+                "rel": _rel_time(mtime),
             }
         )
     return rows
