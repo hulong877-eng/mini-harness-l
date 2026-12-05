@@ -31,13 +31,6 @@ class WebUiEndToEnd(unittest.TestCase):
         os.environ["MINI_WEBUI_CONFIG"] = str(self.dir / "webui.json")
         self.addCleanup(self._restore_cfg)
 
-    def _restore_cfg(self):
-        import os
-
-        if self._old_cfg is None:
-            os.environ.pop("MINI_WEBUI_CONFIG", None)
-        else:
-            os.environ["MINI_WEBUI_CONFIG"] = self._old_cfg
         (self.dir / "note.txt").write_text("原始内容\n", encoding="utf-8")
 
         # 脚本化模型：第一轮要写文件（触发审批），第二轮直接回话
@@ -59,6 +52,14 @@ class WebUiEndToEnd(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self._stop)
+
+    def _restore_cfg(self) -> None:
+        import os
+
+        if self._old_cfg is None:
+            os.environ.pop("MINI_WEBUI_CONFIG", None)
+        else:
+            os.environ["MINI_WEBUI_CONFIG"] = self._old_cfg
 
     def _stop(self) -> None:
         self.server.shutdown()
