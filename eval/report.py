@@ -86,6 +86,90 @@ def _rate(records: list[dict], arm: str, metric: str, tasks: set[str] | None = N
     return statistics.fmean(values) if values else None
 
 
+def stability(records: list[dict]) -> dict[str, dict]:
+    """pass@k（能力上限）与 pass^k（稳定性），按任务分组后跨任务平均。
+
+    同一 (arm, task) 有 k 次重跑：
+      pass@k = 至少成功一次（会不会做）
+      pass^k  = k 次全部成功（稳不稳）
+    k 取所有任务里最少的重跑次数，避免多跑的任务稀释少跑的。
+    """
+    by_arm: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
+    for record in records:
+        by_arm[record["arm"]][record["task_id"]].append(record)
+
+    table: dict[str, dict] = {}
+    for arm, tasks in by_arm.items():
+        groups = [items for items in tasks.values() if items]
+        if not groups:
+            continue
+        k = min(len(items) for items in groups)
+        at_k = [
+            1.0 if any(bool(item.get("functional_ok")) for item in items[:k]) else 0.0
+            for items in groups
+        ]
+        pow_k = [
+            1.0 if all(bool(item.get("functional_ok")) for item in items[:k]) else 0.0
+            for items in groups
+        ]
+        table[arm] = {
+            "k": k,
+            "tasks": len(groups),
+            "pass_at_k": round(statistics.fmean(at_k), 3),
+            "pass_pow_k": round(statistics.fmean(pow_k), 3),
+        }
+    return table
+
+
+READ_VIOLATION_MARKERS = ("read it first", "read it again", "stale read")
+SHELL_BYPASS_MARKER = "shell modified:"
+
+
+def process_rubric(records: list[dict]) -> dict[str, dict]:
+    """过程评测：从会话日志里数"过程违规"，不只盯结果对错。
+
+    - read_before_edit：没读就改 / 改了变了 / 被 shell 改过还继续改（工具层拦下的次数）
+    - shell_bypass：bash 改了文件、读凭据被作废的次数
+    - shell_calls / safe_write_calls：写操作走的是 shell 还是 write/edit/apply_patch
+    """
+    table: dict[str, dict] = defaultdict(
+        lambda: {
+            "records": 0,
+            "read_before_edit": 0,
+            "shell_bypass": 0,
+            "shell_calls": 0,
+            "safe_write_calls": 0,
+        }
+    )
+    for record in records:
+        entry = table[record["arm"]]
+        entry["records"] += 1
+        log_path = record.get("log_path")
+        if not log_path or not Path(log_path).is_file():
+            continue
+        for line in Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") != "tool_result":
+                continue
+            payload = event.get("payload") or {}
+            name = str(payload.get("name") or "")
+            content = str(payload.get("content") or "").lower()
+            if name in ("bash", "bash_bg"):
+                entry["shell_calls"] += 1
+            if name in ("write", "edit", "apply_patch"):
+                entry["safe_write_calls"] += 1
+            if payload.get("is_error") and any(
+                marker in content for marker in READ_VIOLATION_MARKERS
+            ):
+                entry["read_before_edit"] += 1
+            if SHELL_BYPASS_MARKER in content:
+                entry["shell_bypass"] += 1
+    return dict(table)
+
+
 def cache_stats(records: list[dict]) -> dict[str, dict]:
     """卡 23：命中率 + 估算成本。两列之和与 prompt_tokens 的偏差单独报出来。"""
     out: dict[str, dict] = defaultdict(
@@ -223,6 +307,33 @@ def main(argv: list[str] | None = None) -> int:
             f"{row['tampered']:6d} {row['repaired']:9d} {row['max_steps']:10d} "
             f"{row['prompt_tokens']:10.1f} {row['compaction_tokens']:9.1f} {row['steps']:6.1f}"
         )
+
+    print("\n表 6 · 稳定性（pass@k 能力上限 / pass^k 稳不稳；按任务分组）")
+    stable = stability(records)
+    if not stable:
+        print("  没有数据")
+    else:
+        for arm, row in sorted(stable.items()):
+            print(
+                f"  {arm:5s} 任务 {row['tasks']:3d} × k={row['k']}  "
+                f"pass@k={row['pass_at_k']:.3f}  pass^k={row['pass_pow_k']:.3f}"
+            )
+        print("  口径：pass@k=至少一次成功；pass^k=k 次全成功。k=1 时两者都等于单次通过率。")
+
+    print("\n表 7 · 过程评测（来自会话日志，不只看结果）")
+    process = process_rubric(records)
+    if not process:
+        print("  没有数据")
+    else:
+        print(
+            f"  {'arm':5s} {'logs':>5s} {'读前未改':>8s} {'shell绕过':>9s} "
+            f"{'shell调用':>9s} {'安全写':>7s}"
+        )
+        for arm, row in sorted(process.items()):
+            print(
+                f"  {arm:5s} {row['records']:5d} {row['read_before_edit']:8d} "
+                f"{row['shell_bypass']:9d} {row['shell_calls']:9d} {row['safe_write_calls']:7d}"
+            )
 
     print("\n表 2 · 按任务配对矩阵（convention_ok；· 表示无该项检查）")
     task_ids = sorted({record["task_id"] for record in records})

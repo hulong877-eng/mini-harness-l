@@ -348,6 +348,7 @@ def run_one(
             "functional_detail": functional_detail,
             "convention_detail": convention_detail,
             "trace_path": str(trace_copy),
+            "log_path": str(agent.log.path),
             "mock": mock,
         }
         (out_dir / f"rep{rep}.json").write_text(

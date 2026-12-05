@@ -1,0 +1,84 @@
+"""评测方法论对齐：pass@k / pass^k 稳定性 + 过程评测（读前未改、shell 绕过）。"""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from eval.report import process_rubric, stability
+
+
+class StabilityTests(unittest.TestCase):
+    def test_pass_at_k_and_pass_pow_k(self):
+        records = []
+        plan = {
+            "t1": [True, False, False],
+            "t2": [True, True, True],
+        }
+        for task_id, oks in plan.items():
+            for rep, ok in enumerate(oks):
+                records.append(
+                    {"arm": "A", "task_id": task_id, "rep": rep, "functional_ok": ok}
+                )
+        table = stability(records)
+        self.assertEqual(table["A"]["k"], 3)
+        self.assertEqual(table["A"]["tasks"], 2)
+        # t1 至少一次成功、t2 全成功 → pass@k = 2/2 = 1.0
+        self.assertAlmostEqual(table["A"]["pass_at_k"], 1.0)
+        # t1 没全成功、t2 全成功 → pass^k = 1/2 = 0.5
+        self.assertAlmostEqual(table["A"]["pass_pow_k"], 0.5)
+
+    def test_single_rep_equals_pass_rate(self):
+        records = [
+            {"arm": "A", "task_id": "t1", "rep": 0, "functional_ok": True},
+            {"arm": "A", "task_id": "t2", "rep": 0, "functional_ok": False},
+        ]
+        table = stability(records)["A"]
+        self.assertEqual(table["k"], 1)
+        self.assertAlmostEqual(table["pass_at_k"], table["pass_pow_k"])
+        self.assertAlmostEqual(table["pass_at_k"], 0.5)
+
+
+class ProcessRubricTests(unittest.TestCase):
+    def test_counts_process_violations_from_log(self):
+        log = Path(tempfile.mkdtemp()) / "session.jsonl"
+        events = [
+            {"type": "tool_result", "payload": {"name": "bash", "content": "ok", "is_error": False}},
+            {"type": "tool_result", "payload": {"name": "edit", "content": "ok", "is_error": False}},
+            {
+                "type": "tool_result",
+                "payload": {
+                    "name": "edit",
+                    "content": "refusing to modify a.py: read it first",
+                    "is_error": True,
+                },
+            },
+            {
+                "type": "tool_result",
+                "payload": {
+                    "name": "bash",
+                    "content": "done\n[shell modified: a.py; re-read before editing]",
+                    "is_error": False,
+                },
+            },
+        ]
+        log.write_text(
+            "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
+        )
+        table = process_rubric([{"arm": "A", "log_path": str(log)}])
+        row = table["A"]
+        self.assertEqual(row["records"], 1)
+        self.assertEqual(row["shell_calls"], 2)
+        self.assertEqual(row["safe_write_calls"], 2)
+        self.assertEqual(row["read_before_edit"], 1)
+        self.assertEqual(row["shell_bypass"], 1)
+
+    def test_missing_log_is_not_an_error(self):
+        table = process_rubric([{"arm": "A", "log_path": "/nonexistent/x.jsonl"}])
+        self.assertEqual(table["A"]["records"], 1)
+        self.assertEqual(table["A"]["read_before_edit"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
