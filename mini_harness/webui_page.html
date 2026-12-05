@@ -11,6 +11,15 @@ aside .brand{padding:14px 16px;font-weight:600;border-bottom:1px solid var(--lin
 aside .new{margin:10px;padding:8px;border:1px solid var(--acc);color:var(--acc);border-radius:8px;text-align:center;cursor:pointer}
 aside .new:hover{background:#1b2436}
 #sessions{flex:1;overflow:auto}
+.mem{border-top:1px solid var(--line);padding:8px 10px;max-height:48%;display:flex;flex-direction:column}
+.memhead{font-size:12px;color:var(--dim);margin-bottom:6px}
+#notes{overflow:auto;flex:1}
+.note{padding:5px 6px;border-radius:6px;font-size:12.5px;color:#c9d1e0;border:1px solid transparent}
+.note:hover{background:#1b2130;border-color:var(--line)}
+.note .pin{color:var(--warn);font-size:11px;margin-right:4px}
+.memadd{display:flex;gap:6px;margin-top:6px;align-items:center}
+.memadd input[type=text], #newnote{flex:1;background:#0f1117;border:1px solid var(--line);color:var(--fg);border-radius:6px;padding:4px 6px;font:inherit;font-size:12.5px}
+.memadd label{font-size:11px;color:var(--dim);display:flex;gap:3px;align-items:center}
 .sess{padding:8px 14px;cursor:pointer;border-bottom:1px solid #1c212b}
 .sess:hover{background:#1b2130}
 .sess .id{font-size:12px;color:var(--dim)}
@@ -57,6 +66,14 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;back
   <div class="brand">mini-harness</div>
   <div class="new" onclick="newSession()">+ 新对话</div>
   <div id="sessions"></div>
+  <div class="mem">
+    <div class="memhead">记忆 · 约定 <span id="memstat"></span></div>
+    <div id="notes"></div>
+    <div class="memadd">
+      <input id="newnote" placeholder="记一条约定（Enter 保存）">
+      <label><input type="checkbox" id="pinbox">钉住</label>
+    </div>
+  </div>
 </aside>
 <main>
   <header>
@@ -168,6 +185,26 @@ async function newSession(){
   await fetch('/api/newsession',{method:'POST'});
   cursor=0;log.innerHTML='';cur=null;await refresh();notice('新对话');
 }
+async function refreshMemory(){
+  const r=await fetch('/api/memory');const d=await r.json();
+  const box=document.getElementById('notes');box.innerHTML='';
+  document.getElementById('memstat').textContent=(d.stats&&d.stats.notes!=null)?('('+d.stats.notes+' 条 / '+d.stats.tokens+' token)'):'';
+  (d.notes||[]).forEach(n=>{
+    const div=el('div','note');
+    if(n.pinned)div.append(el('span','pin','📌'));
+    div.append(document.createTextNode(n.text));
+    div.title=n.ttl&&n.ttl!=='never'?('有效期 '+n.ttl):'永久';
+    box.append(div);
+  });
+}
+async function addNote(){
+  const input=document.getElementById('newnote');
+  const text=input.value.trim();if(!text)return;
+  await fetch('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text,pinned:document.getElementById('pinbox').checked})});
+  input.value='';document.getElementById('pinbox').checked=false;
+  refreshMemory();
+}
 async function refreshSessions(){
   const r=await fetch('/api/sessions');const d=await r.json();
   const box=document.getElementById('sessions');box.innerHTML='';
@@ -217,7 +254,7 @@ async function poll(){
       else if(ev.kind==='notice')notice(ev.text);
       else if(ev.kind==='error')errm(ev.message);
       else if(ev.kind==='done'){clearCaret();cur=null;notice('完成 · '+ev.reason+' · '+ev.steps+' 步 · prompt '+ev.prompt_tokens);traceTable(ev.trace);refreshSessions()}
-      else if(ev.kind==='hello')refreshSessions();
+      else if(ev.kind==='hello'){refreshSessions();refreshMemory()}
     }
   }catch(e){}
   setTimeout(poll,150);
@@ -225,5 +262,6 @@ async function poll(){
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
 inp.addEventListener('input',()=>{inp.style.height='auto';inp.style.height=Math.min(inp.scrollHeight,160)+'px'});
 document.getElementById('ws').addEventListener('keydown',e=>{if(e.key==='Enter')applyConfig()});
-refresh().then(poll);
+document.getElementById('newnote').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addNote()}});
+refresh().then(()=>{refreshMemory();poll()});
 </script></body></html>

@@ -435,6 +435,24 @@ class Handler(BaseHTTPRequestHandler):
             session = parse_qs(parsed.query).get("id", [""])[0]
             self._json({"events": read_session(Path(self.hub.settings.workspace), session)})
             return
+        if parsed.path == "/api/memory":
+            store = self.hub.agent.memory.doc
+            store.load()
+            stats = store.stats()
+            notes = []
+            for note in store.recall("", limit=200):
+                notes.append(
+                    {
+                        "id": note.id,
+                        "text": note.text,
+                        "pinned": note.pinned,
+                        "ttl": note.ttl,
+                        "count": note.count,
+                        "updated": note.updated,
+                    }
+                )
+            self._json({"notes": notes, "stats": stats})
+            return
         if parsed.path == "/api/sessions":
             self._json({"sessions": list_sessions(Path(self.hub.settings.workspace))})
             return
@@ -468,6 +486,22 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/newsession":
             self.hub.rebuild(session_id=_session_id())
             self._json({"ok": True, "session": self.hub.session_id})
+            return
+        if parsed.path == "/api/memory":
+            text = str(payload.get("text") or "").strip()
+            if not text:
+                self._json({"error": "empty"}, 400)
+                return
+            store = self.hub.agent.memory.doc
+            try:
+                note = store.upsert_note(
+                    text, ttl=str(payload.get("ttl") or "never"), pinned=bool(payload.get("pinned"))
+                )
+            except ValueError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self.hub.push("notice", {"text": f"已记住：{note.text[:40]}"})
+            self._json({"ok": True, "id": note.id})
             return
         if parsed.path == "/api/approve":
             ok = self.hub.resolve_approval(
