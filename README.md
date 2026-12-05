@@ -1,5 +1,9 @@
 # mini-harness
 
+[![CI](https://github.com/hulong877-eng/mini-harness-l/actions/workflows/ci.yml/badge.svg)](https://github.com/hulong877-eng/mini-harness-l/actions/workflows/ci.yml)
+[![tests](https://img.shields.io/badge/tests-437%20passing-brightgreen)](tests/)
+[![python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)](pyproject.toml)
+
 单机本地运行的 Agent 内核。不是平台、不是产品——是模型和工具之间那一层：
 主循环、工具管线、审批、记忆、压缩、崩溃一致性、可观测、评测。
 
@@ -41,7 +45,28 @@ python -m mini_harness web           # 本地单机 Web 界面（浏览器里聊
 python -m mini_harness trace --last          # 每步：工具耗时 / prompt 分区 / 审批 / 压缩 / ttft
 python -m mini_harness --search "部署脚本"    # FTS5 全文搜历史会话
 python -m mini_harness --export-all --out out/
+
+# 日志维护：坏了能修，长了能归档（都是显式命令，不自动动你的数据）
+python -m mini_harness repair                # 报坏行行号 + 缺结果的 call_id，可 --rewrite
+python -m mini_harness archive --all-finished  # gzip 到 .mini-harness/archive/
 ```
+
+---
+
+## 本地 Web 界面
+
+`python -m mini_harness web --port 8777` → http://127.0.0.1:8777
+
+绑 127.0.0.1、无鉴权、只服务本机。它解决的是终端做不好的三件事：
+
+| 能力 | 说明 |
+|---|---|
+| **审批** | 弹卡片展示**完整参数**（不是只给工具名）+ 风险徽章（只读/会改文件/执行命令/危险），四个按钮：本次允许 / 总是允许 / 拒绝 / 本会话全允许。30 分钟不答就一直等 |
+| **会话** | 左侧列表：标题取首条消息、当前会话高亮、相对时间；悬停可重命名 / 置顶 / 归档；空白会话复用而不是重复新建 |
+| **轨迹** | 独立标签页，按时间戳列出每一步：`我 →` / `工具 → 参数` / `← 结果`（含报错）/ `AI` / `回合结束` |
+
+外加：设置弹窗（工作区 / 模型 / 思考强度 / 权限档位 / API key，落盘到 `~/.mini-harness/webui.json`）、
+每会话独立草稿、发送键在运行中变成「停止」。
 
 ---
 
@@ -150,6 +175,44 @@ eval/      32 任务 · 判分 · 矩阵执行 · 报告 · 门禁
 tests/     437 用例 + repro/（可独立跑的复现脚本）
 docs/      notes（29 篇决策笔记）· archive（已过时的旧设计）
 ```
+
+---
+
+## 怎么自查（每条声明的证据）
+
+被问"你凭什么这么说"时，直接指到测试：
+
+| 声明 | 测试 |
+|---|---|
+| 写文件是原子的，崩在中间不留半截 | `tests/test_cards_50.py`（把 `os.replace` 打成抛异常，断言原文件一字不变） |
+| 取消能打断正在跑的命令 | `tests/test_cards_51.py`（30 秒命令，取消后 <2.5s 返回） |
+| 崩溃后能说出哪些文件可能已改 | `tests/test_cards_36.py` + `repro_crash_recovery.py` |
+| 陈旧锁可接管、活锁仍阻塞 | `tests/test_cards_42.py` + `test_cards_55.py`（心跳） |
+| 压缩失败会退避，不每步重试 | `tests/test_cards_53.py` |
+| 上下文超限会强制压缩并重试一次 | `tests/test_cards_54.py` |
+| 判分劫持不了，评分器坏了不算学生 0 分 | `tests/test_cards_52.py` |
+| 网页端真的能用（发消息→审批→回放） | `tests/test_cards_49.py`（起真 HTTP 服务走完整链路） |
+| 坏日志能定位到行号 | `tests/test_cards_56.py` |
+| 归档后仍可列出与回放 | `tests/test_cards_57.py` |
+| 两臂差分的原始数字 | `docs/notes/implemented/architecture/2026-12-05-results-v2.md` |
+
+`tests/repro/` 里另有 6 个**不依赖 unittest** 的脚本，直接 `python tests/repro/xxx.py` 就能看到结论。
+
+---
+
+## 提交历史
+
+91 条提交按阶段整理在 [CHANGELOG.md](CHANGELOG.md)，每个阶段末尾有 tag：
+
+```
+v0.1-kernel  内核 + 评测骨架
+v0.2-tools   工具包 + Services 装配
+v0.3-eval    卡 32-46（web/board/spill/plan/goal/并发/记忆）
+v0.4-web     Web 前端可用
+v1.0         P0-P2 拷打清单全部完成
+```
+
+没有重写历史——重写已发布提交会让所有 hash 失效，reviewer 反而更难对照。
 
 ---
 
