@@ -235,12 +235,13 @@ let sessionSig='';
 async function refreshSessions(){
   if(tab!=='sessions')return;
   const r=await fetch('/api/sessions');const d=await r.json();
-  const sig=JSON.stringify([status.session,(d.sessions||[]).map(s=>[s.id,s.title,s.rel])]);
+  const sig=JSON.stringify([status.session,(d.sessions||[]).filter(s=>!s.blank).map(s=>[s.id,s.title,s.rel])]);
   if(sig===sessionSig)return;
   sessionSig=sig;
   const box=document.getElementById('list');box.innerHTML='';
   let title='新会话';
-  (d.sessions||[]).forEach(s=>{
+  const visible=(d.sessions||[]).filter(s=>!s.blank||s.id===(viewSession||status.session));
+  visible.forEach(s=>{
     const div=el('div','item');
     if(s.id===status.session){div.className='item on';title=s.title||'新会话'}
     const row2=el('div','row2');
@@ -275,7 +276,12 @@ async function submitTask(){
   refreshTasks();
 }
 async function newSession(){
-  await fetch('/api/newsession',{method:'POST'});
+  const r=await (await fetch('/api/newsession',{method:'POST'})).json();
+  if(r.reused){
+    notice('已经是新会话了，直接说要做什么就行');
+    inp.focus();
+    return;
+  }
   cursor=0;log.innerHTML='';cur=null;
   await refresh();viewSession=status.session;document.getElementById('sessiontitle').textContent='新会话';
   restoreDraft();notice('新会话');

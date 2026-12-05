@@ -129,7 +129,10 @@ class Hub:
                 reasoning_effort=self.settings.effort or None,
             )
         if not self.settings.session_id:
-            self.settings.session_id = _session_id()
+            # 复用最近一个空白会话，别每次重启都造一个新的
+            self.settings.session_id = (
+                latest_blank_session(Path(self.settings.workspace)) or _session_id()
+            )
         agent = build_agent(
             config,
             llm=llm,
@@ -352,7 +355,10 @@ class Hub:
 
 
 def _session_id() -> str:
-    return time.strftime("s%Y%m%d-%H%M%S")
+    # 只精确到秒会撞 id：同一秒连点两次"新会话"会建出同一个 id（测试抓到过）
+    import uuid
+
+    return time.strftime("s%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
 
 
 def _risk_of(tool: str, arguments: dict | None) -> str:
@@ -424,6 +430,32 @@ def read_session(workspace: Path, session: str) -> list[dict]:
     return rows
 
 
+def session_blank(workspace: Path, session: str) -> bool:
+    """"空白" = 还没开始过任何一轮（没有 user_message）。DSH 会复用这种会话。"""
+    if not session:
+        return True
+    log = Path(workspace) / ".mini-harness" / "sessions" / session / "session.jsonl"
+    if not log.is_file():
+        return True
+    try:
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"user_message"' in line:
+                return False
+    except OSError:
+        return True
+    return True
+
+
+def latest_blank_session(workspace: Path) -> str | None:
+    root = Path(workspace) / ".mini-harness" / "sessions"
+    if not root.is_dir():
+        return None
+    for entry in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if session_blank(workspace, entry.name):
+            return entry.name
+    return None
+
+
 def _rel_time(stamp: float) -> str:
     """会话列表里的相对时间，跟 DSH 一样用"刚刚 / N 分钟前"。"""
     delta = max(0.0, time.time() - stamp)
@@ -464,6 +496,7 @@ def list_sessions(workspace: Path) -> list[dict]:
                 "id": entry.name,
                 # 没有内容就叫"新会话"，有内容用第一句当标题（同 DSH）
                 "title": preview or "新会话",
+                "blank": not preview,
                 "preview": preview,
                 "mtime": mtime,
                 "rel": _rel_time(mtime),
@@ -592,8 +625,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
             return
         if parsed.path == "/api/newsession":
+            workspace = Path(self.hub.settings.workspace)
+            if session_blank(workspace, self.hub.session_id or ""):
+                # DSH 的规则：target 还是空白就复用，不再新建
+                self.hub.push("notice", {"text": "已经是新会话了，直接说你想做什么"})
+                self._json({"ok": True, "reused": True, "session": self.hub.session_id})
+                return
             self.hub.rebuild(session_id=_session_id())
-            self._json({"ok": True, "session": self.hub.session_id})
+            self._json({"ok": True, "reused": False, "session": self.hub.session_id})
             return
         if parsed.path == "/api/memory":
             text = str(payload.get("text") or "").strip()

@@ -181,6 +181,33 @@ class WebUiEndToEnd(unittest.TestCase):
             time.sleep(0.1)
         self.fail("标题没有更新：" + str(sessions[0]["title"]))
 
+
+    def test_blank_session_is_reused_not_duplicated(self):
+        """DSH 的规则：target 还是空白就复用，不能点一次多一个空会话。"""
+        before = len(self._get("/api/sessions")["sessions"])
+        first = self._post("/api/newsession", {})
+        second = self._post("/api/newsession", {})
+        self.assertTrue(first["reused"])
+        self.assertTrue(second["reused"])
+        self.assertEqual(first["session"], second["session"])
+        self.assertEqual(len(self._get("/api/sessions")["sessions"]), before, "不该新增会话")
+
+    def test_new_session_after_a_message_creates_another(self):
+        """已经开始过的会话不能被"新会话"复用，必须真的新建。"""
+        self._post("/api/send", {"text": "这句话让会话不再是空白"})
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if any(
+                s["title"] == "这句话让会话不再是空白"
+                for s in self._get("/api/sessions")["sessions"]
+            ):
+                break
+            time.sleep(0.1)
+        old = self._get("/api/status")["session"]
+        result = self._post("/api/newsession", {})
+        self.assertFalse(result["reused"])
+        self.assertNotEqual(result["session"], old)
+
     def test_page_is_served(self):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=10) as r:
             html = r.read().decode()
