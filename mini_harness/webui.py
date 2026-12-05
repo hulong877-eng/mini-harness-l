@@ -107,6 +107,7 @@ class Hub:
         self.ask_result: str | None = None
         self.ask_settled = threading.Event()
         self.agent = None
+        self.runner = None
         self._build()
 
     # ---------- 装配 ----------
@@ -143,11 +144,39 @@ class Hub:
         self.session_id = self.settings.session_id
         self.push("hello", {"session": self.session_id})
 
+    # ---------- 并发任务 ----------
+
+    def _ensure_runner(self):
+        if self.runner is not None:
+            return self.runner
+        from .task_runner import TaskRunner
+
+        self.runner = TaskRunner(self.config, workers=2)
+        return self.runner
+
+    def submit_task(self, prompt: str) -> dict:
+        runner = self._ensure_runner()
+        handle = runner.submit(prompt)
+        self.push("notice", {"text": f"后台任务已提交：{handle.id}"})
+        return handle.as_dict()
+
+    def list_tasks(self) -> list[dict]:
+        return [h.as_dict() for h in self._ensure_runner().list()]
+
+    def cancel_task(self, task_id: str) -> bool:
+        return self._ensure_runner().cancel(task_id)
+
     def rebuild(self, **changes) -> None:
         for key, value in changes.items():
             if hasattr(self.settings, key) and value is not None:
                 setattr(self.settings, key, value)
         old = self.agent
+        if self.runner is not None:
+            try:
+                self.runner.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+            self.runner = None
         self._build()
         if old is not None:
             try:
@@ -204,7 +233,8 @@ class Hub:
                 "risk": _risk_of(request.tool_name, request.arguments),
             },
         )
-        pending.settled.wait(timeout=300)
+        # 30 分钟：审批卡必须等到人回答；短超时会让人以为"被跳过了"
+        pending.settled.wait(timeout=1800)
         self.pending = None
         return pending.outcome or "cancelled"
 
@@ -213,7 +243,7 @@ class Hub:
         self.ask_settled.clear()
         self.pending_ask = {"question": question, "options": options}
         self.push("ask", {"question": question, "options": options})
-        self.ask_settled.wait(timeout=300)
+        self.ask_settled.wait(timeout=1800)
         self.pending_ask = None
         return self.ask_result
 
@@ -224,6 +254,22 @@ class Hub:
         pending.outcome = outcome
         pending.settled.set()
         self.push("approval_done", {"id": request_id, "outcome": outcome})
+        return True
+
+    def stop(self) -> bool:
+        """用户点"停止"：先把挂起的审批按拒绝处理，再让循环中止。"""
+        pending = self.pending
+        if pending is not None:
+            pending.outcome = "rejected"
+            pending.settled.set()
+            self.push("approval_done", {"id": pending.request.request_id, "outcome": "rejected"})
+        if self.pending_ask is not None:
+            self.ask_settled.set()
+        try:
+            self.agent.cancel()
+        except Exception:  # noqa: BLE001
+            return False
+        self.push("notice", {"text": "已请求停止当前任务"})
         return True
 
     def resolve_ask(self, text: str) -> bool:
@@ -467,6 +513,9 @@ class Handler(BaseHTTPRequestHandler):
                 }
             )
             return
+        if parsed.path == "/api/tasks":
+            self._json({"tasks": self.hub.list_tasks()})
+            return
         if parsed.path == "/api/session":
             session = parse_qs(parsed.query).get("id", [""])[0]
             self._json({"events": read_session(Path(self.hub.settings.workspace), session)})
@@ -539,6 +588,25 @@ class Handler(BaseHTTPRequestHandler):
             self.hub.push("notice", {"text": f"已记住：{note.text[:40]}"})
             self._json({"ok": True, "id": note.id})
             return
+        if parsed.path == "/api/tasks":
+            prompt = str(payload.get("prompt") or "").strip()
+            if not prompt:
+                self._json({"error": "empty"}, 400)
+                return
+            try:
+                task = self.hub.submit_task(prompt)
+            except Exception as exc:  # noqa: BLE001
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json({"ok": True, "task": task})
+            return
+        if parsed.path == "/api/tasks/cancel":
+            ok = self.hub.cancel_task(str(payload.get("id") or ""))
+            self._json({"ok": ok}, 200 if ok else 409)
+            return
+        if parsed.path == "/api/stop":
+            self._json({"ok": self.hub.stop()})
+            return
         if parsed.path == "/api/approve":
             ok = self.hub.resolve_approval(
                 str(payload.get("id") or ""), str(payload.get("outcome") or "rejected")
@@ -594,6 +662,11 @@ def serve(
         pass
     finally:
         server.server_close()
+        if hub.runner is not None:
+            try:
+                hub.runner.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
         if hub.agent is not None:
             hub.agent.close()
     return 0
