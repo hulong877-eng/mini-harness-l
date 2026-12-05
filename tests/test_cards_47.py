@@ -8,6 +8,9 @@ import unittest
 from pathlib import Path
 
 from mini_harness import Config, LLMResponse, MockLLM, ToolCall, build_agent
+from mini_harness.approval import DenyAll
+from mini_harness.memory import note_id
+from mini_harness.settings import Settings
 
 
 class NoProgressBreakerTests(unittest.TestCase):
@@ -67,6 +70,68 @@ class NoProgressBreakerTests(unittest.TestCase):
         self.addCleanup(agent.close)
         result = agent.run_turn("每次参数都不同")
         self.assertNotEqual(result.reason, "no_progress", "参数不同不算无进展")
+
+
+class WriteGateTests(unittest.TestCase):
+    """写保护审计：任何会改盘的工具都必须过审批。"""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="mh-gate-"))
+        self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
+
+    def test_memory_forget_requires_approval(self):
+        agent = build_agent(
+            Config(workspace=self.dir, arm="L", max_steps=2),
+            llm=MockLLM([]),
+            answerer=DenyAll(),
+            session_id="gate",
+        )
+        self.addCleanup(agent.close)
+        agent.memory.doc.upsert_note("会被 forget 的约定")
+        doc = self.dir / "AGENTS.md"
+        before = doc.read_text(encoding="utf-8")
+
+        result = agent.pipeline.execute_batch(
+            [ToolCall("c1", "memory", {"action": "forget", "id": note_id("会被 forget 的约定")})]
+        )[0]
+        self.assertTrue(result.is_error)
+        self.assertIn("not approved", result.content)
+        self.assertEqual(doc.read_text(encoding="utf-8"), before, "被拒后文件不能变")
+
+    def test_memory_list_still_readable(self):
+        agent = build_agent(
+            Config(workspace=self.dir, arm="L", max_steps=2),
+            llm=MockLLM([]),
+            answerer=DenyAll(),
+            session_id="gate2",
+        )
+        self.addCleanup(agent.close)
+        result = agent.pipeline.execute_batch(
+            [ToolCall("c1", "memory", {"action": "list"})]
+        )[0]
+        self.assertFalse(result.is_error, result.content)
+
+
+class SettingsFailClosedTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="mh-settings-"))
+        self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
+        self.path = self.dir / "settings.json"
+
+    def test_corrupt_json_degrades_to_readonly(self):
+        self.path.write_text("{ not json", encoding="utf-8")
+        settings = Settings.load(self.path)
+        self.assertEqual(settings.bash_policy, "readonly")
+        self.assertEqual(settings.decide("bash", "rm -rf /"), "deny")
+
+    def test_non_dict_degrades_to_readonly(self):
+        self.path.write_text("[1, 2, 3]", encoding="utf-8")
+        settings = Settings.load(self.path)
+        self.assertEqual(settings.bash_policy, "readonly")
+
+    def test_valid_file_keeps_its_policy(self):
+        self.path.write_text('{"bash_policy": "full"}', encoding="utf-8")
+        self.assertEqual(Settings.load(self.path).bash_policy, "full")
 
 
 if __name__ == "__main__":

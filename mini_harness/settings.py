@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import re
 
 from . import boundary
@@ -60,8 +61,19 @@ class Settings:
             return cls(path=target)
         try:
             raw = json.loads(target.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return cls(path=target)
+        except (json.JSONDecodeError, OSError) as exc:
+            # fail-closed：配置文件读坏了绝不能静默变成"没有任何规则"。
+            print(
+                f"[settings] {target} 解析失败（{exc}）；降级为 bash_policy=readonly",
+                file=sys.stderr,
+            )
+            return cls(path=target, bash_policy="readonly")
+        if not isinstance(raw, dict):
+            print(
+                f"[settings] {target} 顶层不是对象；降级为 bash_policy=readonly",
+                file=sys.stderr,
+            )
+            return cls(path=target, bash_policy="readonly")
         return cls(
             path=target,
             allow=[Rule(**item) for item in raw.get("allow", []) if _valid(item)],
