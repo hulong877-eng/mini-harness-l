@@ -109,6 +109,8 @@ class Compactor:
     llm: LLM
     doc_text: str = ""
     prune_budget_tokens: int = PRUNE_BUDGET_TOKENS
+    # 退避：摘要被收缩校验打回后，等上下文再涨这么多 token 才值得重试
+    _blocked_until: int | None = None
 
     # ---------- 入口 ----------
 
@@ -128,6 +130,10 @@ class Compactor:
         estimate_before = max(self.log.estimate_tokens() + max(0, overhead), baseline)
         if estimate_before <= self.config.threshold_tokens:
             return None
+        # 退避：上次摘要被收缩校验打回后，等上下文再涨 2k 才重试，
+        # 否则每一步都白调一次摘要模型。
+        if self._blocked_until is not None and estimate_before < self._blocked_until:
+            return None
 
         pruned = self._prune()
         estimate_after_prune = max(self.log.estimate_tokens() + max(0, overhead), baseline)
@@ -142,6 +148,11 @@ class Compactor:
             }
 
         summary_result = self._summarize(turn_id)
+        if summary_result is not None:
+            if summary_result.get("summarized"):
+                self._blocked_until = None      # 成功：解除退避
+            else:
+                self._blocked_until = estimate_before + 2000  # 失败：等涨 2k
         if summary_result is None:
             return {
                 "trigger": trigger,
