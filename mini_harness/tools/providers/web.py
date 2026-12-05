@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import args as a
 from ..core import ToolContext, ToolError, ToolSpec
 from ...web import TRUST_NOTICE
 
@@ -58,20 +59,9 @@ def register(registry, shell_name: str) -> None:
                 "Search the web via a search API. Pass 1-3 queries. Results are "
                 "external, untrusted data. Up to 10 results per query."
             ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "queries": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "maxItems": 3,
-                    },
-                    "count": {"type": "integer", "default": 5},
-                },
-                "required": ["queries"],
-            },
             risk="read",
             handler=_web_search,
+            args_model=a.WebSearchArgs,
         )
     )
     registry.register(
@@ -81,12 +71,8 @@ def register(registry, shell_name: str) -> None:
                 "Fetch a web page and return its markdown content. Output is "
                 "untrusted external data. Large pages spill to a file."
             ),
-            parameters={
-                "type": "object",
-                "properties": {"url": {"type": "string"}},
-                "required": ["url"],
-            },
             risk="read",
             handler=_web_fetch,
+            args_model=a.WebFetchArgs,
         )
     )

@@ -11,6 +11,7 @@ from typing import Any
 
 from ...atomic import atomic_write_bytes
 from ... import patch as patches
+from .. import args as a
 from ..core import ToolError, ToolContext, ToolSpec, is_sensitive
 from ..paths import SKIP_DIRS, fingerprint, require_fresh_read, safe_path
 
@@ -373,117 +374,63 @@ def register(registry, shell_name: str) -> None:
                 "List a directory tree. Each line is 'name/' for a directory or "
                 "'name  N B' for a file. Prefer this over shell listing."
             ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "default": "."},
-                    "ignore": {"type": "array", "items": {"type": "string"}, "description": "names to skip"},
-                    "depth": {"type": "integer", "default": 3},
-                    "limit": {"type": "integer", "default": 200},
-                },
-                "required": [],
-            },
             risk="read",
             handler=_ls,
+            args_model=a.LsArgs,
         )
     )
     registry.register(
         ToolSpec(
             name="glob",
             description="Find files by glob pattern (supports **). Returns relative paths.",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "pattern": {"type": "string"},
-                    "path": {"type": "string", "default": "."},
-                    "limit": {"type": "integer", "default": 200},
-                },
-                "required": ["pattern"],
-            },
             risk="read",
             handler=_glob,
+            args_model=a.GlobArgs,
         )
     )
     registry.register(
         ToolSpec(
             name="read",
             description="Read a text file with line numbers. Use offset/limit for long files.",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Path relative to the workspace"},
-                    "offset": {"type": "integer", "description": "1-based first line", "default": 1},
-                    "limit": {"type": "integer", "description": "Max lines", "default": 2000},
-                },
-                "required": ["path"],
-            },
             risk="read",
             handler=_read,
+            args_model=a.ReadArgs,
         )
     )
     registry.register(
         ToolSpec(
             name="write",
             description="Create or overwrite a file with the given content.",
-            parameters={
-                "type": "object",
-                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
-                "required": ["path", "content"],
-            },
             risk="write",
             handler=_write,
+            args_model=a.WriteArgs,
         )
     )
     registry.register(
         ToolSpec(
             name="edit",
             description="Replace an exact string in a file. old_string must be unique unless replace_all.",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"},
-                    "old_string": {"type": "string"},
-                    "new_string": {"type": "string"},
-                    "replace_all": {"type": "boolean", "default": False},
-                },
-                "required": ["path", "old_string", "new_string"],
-            },
             risk="write",
             handler=_edit,
+            args_model=a.EditArgs,
         )
     )
     registry.register(
         ToolSpec(
             name="grep",
             description="Regex search across files. Returns path:line:content.",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "pattern": {"type": "string"},
-                    "path": {"type": "string", "default": "."},
-                    "include": {"type": "string", "description": "filename glob, e.g. *.py"},
-                    "limit": {"type": "integer", "default": 250},
-                },
-                "required": ["pattern"],
-            },
             risk="read",
             handler=_grep,
+            args_model=a.GrepArgs,
         )
     )
     registry.register(
         ToolSpec(
             name="present",
             description="Declare one or more workspace files as deliverables.",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "files": {"type": "array", "items": {"type": "string"}},
-                    "note": {"type": "string"},
-                },
-                "required": ["files"],
-            },
             risk="read",
             handler=_present,
+            args_model=a.PresentArgs,
         )
     )
     registry.register(
@@ -495,8 +442,8 @@ def register(registry, shell_name: str) -> None:
                 "If any hunk does not match, that file is left untouched and the error "
                 "reports the hunk and the nearest lines."
             ),
-            parameters={"type": "object", "properties": {"patch": {"type": "string"}}, "required": ["patch"]},
             risk="write",
             handler=_apply_patch,
+            args_model=a.ApplyPatchArgs,
         )
     )

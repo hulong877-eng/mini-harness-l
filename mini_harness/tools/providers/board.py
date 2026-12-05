@@ -85,7 +85,6 @@ def register(registry, shell_name: str) -> None:
                 "dependencies; claim requires all deps done. Non-list actions write "
                 "task files and therefore require approval."
             ),
-            parameters={"type": "object"},
             risk="read",
             handler=_board,
             args_model=BoardArgs,

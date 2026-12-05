@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ...boundary import clean_env
+from .. import args as a
 from ..core import ToolError, ToolContext, ToolSpec
 from ...shell import shell_hint
 
@@ -213,40 +214,36 @@ def register(registry, shell_name: str) -> None:
                 f"Run a command through {shell_name} in the background and return a job id. "
                 "Use job_output to read incremental output, job_kill to stop it."
             ),
-            parameters={"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
             risk="danger",
             handler=_bash_bg,
+            args_model=a.BashBgArgs,
         )
     )
     registry.register(
         ToolSpec(
             name="job_output",
             description="Read new output from a background job. Pass the previous next_offset.",
-            parameters={
-                "type": "object",
-                "properties": {"job_id": {"type": "string"}, "offset": {"type": "integer", "default": 0}},
-                "required": ["job_id"],
-            },
             risk="read",
             handler=_job_output,
+            args_model=a.JobOutputArgs,
         )
     )
     registry.register(
         ToolSpec(
             name="job_list",
             description="List background jobs with status, pid and elapsed time.",
-            parameters={"type": "object", "properties": {}, "required": []},
             risk="read",
             handler=_job_list,
+            args_model=a.JobListArgs,
         )
     )
     registry.register(
         ToolSpec(
             name="job_kill",
             description="Kill a background job and its child processes.",
-            parameters={"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]},
             risk="danger",
             handler=_job_kill,
+            args_model=a.JobKillArgs,
         )
     )
     registry.register(
@@ -258,12 +255,8 @@ def register(registry, shell_name: str) -> None:
                 f"If {shell_name} is PowerShell, merge stderr+stdout with `*>&1 | ...`, "
                 "not `2>&1 | ...` (2>&1 turns stderr into a NativeCommandError record)."
             ),
-            parameters={
-                "type": "object",
-                "properties": {"command": {"type": "string"}, "timeout_ms": {"type": "integer", "default": 60000}},
-                "required": ["command"],
-            },
             risk="danger",
             handler=_bash,
+            args_model=a.BashArgs,
         )
     )

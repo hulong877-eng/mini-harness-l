@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import args as a
 from ..core import ToolError, ToolContext, ToolSpec
 
 TODO_STATUSES = ("pending", "doing", "done")
@@ -205,25 +206,9 @@ def register(registry, shell_name: str) -> None:
                 "status is pending | doing | done. Use it to plan multi-step work "
                 "and keep it updated as you go."
             ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "items": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "text": {"type": "string"},
-                                "status": {"type": "string", "enum": list(TODO_STATUSES)},
-                            },
-                            "required": ["text", "status"],
-                        },
-                    }
-                },
-                "required": ["items"],
-            },
             risk="read",
             handler=_todo,
+            args_model=a.TodoArgs,
         )
     )
     registry.register(
@@ -234,17 +219,9 @@ def register(registry, shell_name: str) -> None:
                 "action=recall runs a regex over active + archived notes, "
                 "action=forget moves a note to the archive."
             ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["list", "recall", "forget"]},
-                    "query": {"type": "string"},
-                    "id": {"type": "string"},
-                },
-                "required": ["action"],
-            },
             risk="read",
             handler=_memory,
+            args_model=a.MemoryArgs,
         )
     )
     registry.register(
@@ -254,13 +231,9 @@ def register(registry, shell_name: str) -> None:
                 "Declare the current goal finished. Use it when the goal is met but "
                 "there is no task board, or when no further file changes are needed."
             ),
-            parameters={
-                "type": "object",
-                "properties": {"summary": {"type": "string"}},
-                "required": [],
-            },
             risk="read",
             handler=_goal_complete,
+            args_model=a.GoalCompleteArgs,
         )
     )
     registry.register(
@@ -270,13 +243,9 @@ def register(registry, shell_name: str) -> None:
                 "Delegate a self-contained subtask to a subagent with a fresh context. "
                 "The subagent only has read/grep/glob/ls. Returns its final text only."
             ),
-            parameters={
-                "type": "object",
-                "properties": {"description": {"type": "string"}, "max_steps": {"type": "integer", "default": 12}},
-                "required": ["description"],
-            },
             risk="read",
             handler=_task,
+            args_model=a.TaskArgs,
         )
     )
     registry.register(
@@ -286,16 +255,9 @@ def register(registry, shell_name: str) -> None:
                 "Run several subagents concurrently (bounded pool) and collect their "
                 "final texts in input order. Use it when subtasks are independent."
             ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "tasks": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
-                    "max_steps": {"type": "integer", "default": 12},
-                },
-                "required": ["tasks"],
-            },
             risk="read",
             handler=_team,
+            args_model=a.TeamArgs,
         )
     )
     registry.register(
@@ -306,16 +268,9 @@ def register(registry, shell_name: str) -> None:
                 "action=list returns names and descriptions; action=load brings the body "
                 "into this turn's context (single skill, max 32KB)."
             ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["list", "load"]},
-                    "name": {"type": "string"},
-                },
-                "required": ["action"],
-            },
             risk="read",
             handler=_skill,
+            args_model=a.SkillArgs,
         )
     )
     registry.register(
@@ -326,12 +281,8 @@ def register(registry, shell_name: str) -> None:
                 "Provide options when the answer is a choice. In non-interactive runs "
                 "this returns unavailable and you must decide yourself."
             ),
-            parameters={
-                "type": "object",
-                "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}},
-                "required": ["question"],
-            },
             risk="read",
             handler=_ask_user,
+            args_model=a.AskUserArgs,
         )
     )

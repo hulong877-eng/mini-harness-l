@@ -55,7 +55,8 @@ class TodoTests(unittest.TestCase):
     def test_todo_rejects_bad_status(self):
         result = self._run([{"text": "x", "status": "blocked"}])
         self.assertTrue(result.is_error)
-        self.assertIn("status must be one of", result.content)
+        # 45-args：校验改由 pydantic 在管线层做，错误文本包含字段名与合法值。
+        self.assertIn("status", result.content)
 
     def test_todo_survives_reopen(self):
         self._run([{"text": "写文档", "status": "doing"}])

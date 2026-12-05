@@ -115,9 +115,10 @@ class ToolError(Exception):
 class ToolSpec:
     name: str
     description: str
-    parameters: dict[str, Any]
     risk: str  # read | write | danger
     handler: Callable[[dict[str, Any], "ToolContext"], str]
+    # 手写 JSON schema；有 args_model 时被 model_json_schema() 取代。
+    parameters: dict[str, Any] | None = None
     # 可选：pydantic 参数模型。提供时，schema 由 model_json_schema() 生成、
     # 入参在 handler 前校验并做类型收敛；校验失败返回 is_error 给模型。
     args_model: Any = None
@@ -211,8 +212,10 @@ class ToolRegistry:
         for spec in self._specs.values():
             if spec.args_model is not None:
                 parameters = spec.args_model.model_json_schema()
-            else:
+            elif spec.parameters is not None:
                 parameters = spec.parameters
+            else:
+                parameters = {"type": "object", "properties": {}}
             out.append(
                 {
                     "type": "function",
@@ -388,7 +391,7 @@ class ToolPipeline:
                 return done("arguments must be a JSON object", True)
             try:
                 validated = spec.args_model.model_validate(arguments)
-                arguments = validated.model_dump(exclude_unset=True)
+                arguments = validated.model_dump()
             except Exception as exc:  # noqa: BLE001 —— 任何校验失败都收敛成工具错误
                 return done(f"invalid arguments: {exc}", True)
 
