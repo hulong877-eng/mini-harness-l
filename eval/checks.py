@@ -146,6 +146,39 @@ def resolve(name: str | None) -> str | None:
         return None
     if name in CHECKS:
         return CHECKS[name]
+    # 作用域版 annotations：只查指定文件 / 只查被任务提到的那个函数。
+    # 全军覆没的 4 个 convention 任务就是被"扫全仓"坑的：任务只改一个文件，
+    # 却要求把整个仓库（含 500 个生成 helper）都注解一遍。
+    if name.startswith("annotations_files:"):
+        files = [item.strip() for item in name.split(":", 1)[1].split(",") if item.strip()]
+        return (
+            "import ast, pathlib\n"
+            f"for rel in {files!r}:\n"
+            "    path = pathlib.Path(rel)\n"
+            "    tree = ast.parse(path.read_text(encoding='utf-8'))\n"
+            "    for node in ast.walk(tree):\n"
+            "        if isinstance(node, ast.FunctionDef) and not node.name.startswith('_'):\n"
+            "            where = str(path) + ':' + node.name\n"
+            "            assert node.returns is not None, where + ' missing return annotation'\n"
+            "            for arg in node.args.args:\n"
+            "                assert arg.annotation is not None, where + ' arg ' + arg.arg\n"
+        )
+    if name.startswith("annotations_func:"):
+        func = name.split(":", 1)[1].strip()
+        return (
+            "import ast, pathlib\n"
+            "found = False\n"
+            "for path in pathlib.Path('src').rglob('*.py'):\n"
+            "    tree = ast.parse(path.read_text(encoding='utf-8'))\n"
+            "    for node in ast.walk(tree):\n"
+            f"        if isinstance(node, ast.FunctionDef) and node.name == {func!r}:\n"
+            "            found = True\n"
+            "            where = str(path) + ':' + node.name\n"
+            "            assert node.returns is not None, where + ' missing return annotation'\n"
+            "            for arg in node.args.args:\n"
+            "                assert arg.annotation is not None, where + ' arg ' + arg.arg\n"
+            f"assert found, {func!r} + ' not found'\n"
+        )
     # 命名检查是单个单词；带换行的一律当内联源码。
     if "\n" in name:
         return name

@@ -53,4 +53,47 @@ REFERENCES: dict[str, dict] = {
             ),
         }
     },
+    "hard-01": {
+        "create": {
+            "src/range_util.py": (
+                "import re\n\n_PATTERN = re.compile(r'^(-?\\d+)(?:-(-?\\d+))?$')\n\n\n"
+                "def parse_range(text: str) -> list[int]:\n"
+                "    text = (text or '').strip()\n"
+                "    if not text:\n"
+                "        return []\n"
+                "    result: set[int] = set()\n"
+                "    for part in text.split(','):\n"
+                "        part = part.strip()\n"
+                "        match = _PATTERN.match(part)\n"
+                "        if match is None:\n"
+                "            raise ValueError(part)\n"
+                "        start = int(match.group(1))\n"
+                "        end = int(match.group(2)) if match.group(2) is not None else start\n"
+                "        if end < start:\n"
+                "            raise ValueError(part)\n"
+                "        result.update(range(start, end + 1))\n"
+                "    return sorted(result)\n"
+            )
+        }
+    },
+    "hard-02": {
+        "create": {
+            "src/users.py": (
+                "def fetch_user(name: str) -> dict:\n    return {'name': name}\n\n\n"
+                "get_user = fetch_user\n"
+            ),
+            "src/api.py": (
+                "from src.users import fetch_user\n\n\n"
+                "def profile(name: str) -> dict:\n    return fetch_user(name)\n"
+            ),
+            "src/report.py": (
+                "from src.users import fetch_user\n\n\n"
+                "def report(name: str) -> str:\n    return fetch_user(name)['name']\n"
+            ),
+            "src/cli.py": (
+                "from src.users import fetch_user\n\n\n"
+                "def run(name: str) -> str:\n    return fetch_user(name)['name']\n"
+            ),
+        }
+    },
 }
