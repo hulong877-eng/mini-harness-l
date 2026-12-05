@@ -77,9 +77,10 @@ class TeamToolTests(unittest.TestCase):
 
         captured = {}
 
-        def factory(descriptions, max_steps):
+        def factory(descriptions, max_steps, cancel=None):
             captured["descriptions"] = descriptions
             captured["max_steps"] = max_steps
+            captured["cancel"] = cancel
             return [FakeResult(i + 1) for i in range(len(descriptions))]
 
         self.pipeline.context.services.team = factory

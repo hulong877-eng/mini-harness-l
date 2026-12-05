@@ -37,7 +37,7 @@ def _team(args: dict[str, Any], ctx: ToolContext) -> str:
     max_steps = int(args.get("max_steps") or 12)
     max_steps = max(1, min(max_steps, 40))
 
-    results = factory(descriptions, max_steps)
+    results = factory(descriptions, max_steps, cancel=getattr(ctx, "cancel", None))
     sink = ctx.services.subagent_sink
 
     blocks: list[str] = []
@@ -71,7 +71,7 @@ def _task(args: dict[str, Any], ctx: ToolContext) -> str:
     max_steps = int(args.get("max_steps") or 12)
     max_steps = max(1, min(max_steps, 40))
 
-    result = factory(description, max_steps)
+    result = factory(description, max_steps, cancel=getattr(ctx, "cancel", None))
     sink = ctx.services.subagent_sink
     if sink is not None:
         sink(result)

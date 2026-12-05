@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,7 @@ def run_subagent(
     task: str,
     max_steps: int = 12,
     shell=None,
+    cancel: "threading.Event | None" = None,
 ) -> SubagentResult:
     # 延迟导入：__init__ 会 import 本模块，顶层导入会成环
     from . import build_agent
@@ -91,6 +93,29 @@ def run_subagent(
         )
 
     try:
+        # 父取消传导（对齐 DSH manager.interrupt）：父的 cancel 置位时，
+        # 子 agent 在下一个 step 边界收尾，而不是等它自己跑完。
+        stop = threading.Event()
+
+        def _watch_parent_cancel() -> None:
+            if cancel is None:
+                return
+            while not stop.is_set():
+                if cancel.is_set():
+                    agent.cancel()
+                    return
+                stop.wait(0.1)
+
+        watcher = (
+            threading.Thread(target=_watch_parent_cancel, daemon=True)
+            if cancel is not None
+            else None
+        )
+        if watcher is not None:
+            watcher.start()
+            if cancel.is_set():
+                agent.cancel()  # 起跑前父就已取消
+
         result = agent.run_turn(task)
         return SubagentResult(
             id=sub_id,
@@ -114,4 +139,5 @@ def run_subagent(
             error=f"{type(exc).__name__}: {exc}",
         )
     finally:
+        stop.set()  # 收掉传导线程，不留后台 watcher
         agent.close()

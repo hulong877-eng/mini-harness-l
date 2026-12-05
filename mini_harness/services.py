@@ -294,7 +294,7 @@ class MetaProvider(Provider):
 
         meta.register(s.registry, s.shell.name if s.shell else "unknown")
 
-        def run_sub(description: str, max_steps: int):
+        def run_sub(description: str, max_steps: int, cancel=None):
             from .subagent import run_subagent
 
             return run_subagent(
@@ -305,6 +305,7 @@ class MetaProvider(Provider):
                 task=description,
                 max_steps=max_steps,
                 shell=s.shell,
+                cancel=cancel,
             )
 
         return {
@@ -314,8 +315,8 @@ class MetaProvider(Provider):
                 f"--- skill: {name} ---\n{body}"
             ),
             "subagent": run_sub,
-            "team": lambda descriptions, max_steps: map_parallel(
-                lambda description: run_sub(description, max_steps),
+            "team": lambda descriptions, max_steps, cancel=None: map_parallel(
+                lambda description: run_sub(description, max_steps, cancel),
                 descriptions,
                 max_workers=4,
             ),
