@@ -156,12 +156,35 @@ def home_notes_fingerprint(config: Config) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def code_version() -> str:
+    """当前代码版本（git sha + dirty 标记）。
+
+    没有它就无法分辨两批数据是不是同一份代码跑的——2026-12-05 就吃过这个亏：
+    12 次运行里有 2 次是在"熔断修复之前"跑的，记录里却看不出来。
+    """
+    import subprocess
+
+    try:
+        sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain"], capture_output=True, text=True, timeout=10
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    if not sha:
+        return "unknown"
+    return f"{sha[:12]}{'-dirty' if dirty else ''}"
+
+
 def build_env_fingerprint(
     config: Config, tasks_sha: str, seed: int, reps: int, plan_sha: str | None,
     batch_id: str,
 ) -> dict:
     """R2：没有这段，两周后无法复现，也无法分辨两批数据。"""
     return {
+        "code_version": code_version(),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "context_window": config.context_window,
