@@ -297,9 +297,20 @@ class ToolPipeline:
         return stale
 
     def _intent_targets(self, name: str, arguments: dict[str, Any]) -> dict[str, str]:
+        from .paths import fingerprint, safe_path
+
+        if name == "memory":
+            # forget 会改 AGENTS.md 与 archive，崩溃后要能报"可能已改"
+            if (arguments or {}).get("action") != "forget":
+                return {}
+            targets = {}
+            for candidate in ("AGENTS.md", "AGENTS.archive.md"):
+                path = self.context.workspace / candidate
+                if path.is_file():
+                    targets[str(path)] = fingerprint(path)["sha256"]
+            return targets
         if name not in {"write", "edit", "apply_patch"}:
             return {}
-        from .paths import fingerprint, safe_path
 
         raw = (arguments or {}).get("path")
         if not isinstance(raw, str) or not raw:
