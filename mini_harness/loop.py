@@ -1,4 +1,4 @@
-"""M2：主循环。turn/step 状态机 + 上下文组装 + 工具批次调度。
+﻿"""M2：主循环。turn/step 状态机 + 上下文组装 + 工具批次调度。
 
 评审修正（v2）：
 - B1  compactions / prunes / tokens_saved 现在真的会计数（收集整轮，不再只看当前 step）
@@ -44,7 +44,7 @@ BASE_SYSTEM_PROMPT = IDENTITY
 class TurnResult:
     turn_id: str
     steps: int
-    reason: str  # completed | max_steps | error | aborted
+    reason: str  # completed | max_steps | timeout | budget | cancelled | no_progress | error | aborted
     final_text: str | None = None
     compactions: int = 0
     prunes: int = 0
@@ -225,6 +225,25 @@ class AgentLoop:
                 )
                 return self._close(
                     turn_id, steps, "timeout", None, compactions,
+                    main_prompt_tokens, main_completion_tokens,
+                    main_cached_tokens, started,
+                )
+            # 累计 token 预算：重复守卫按"工具+参数"去重，抓不到"参数每次都不同的
+            # 长命令循环"（实测一次 80 步 bash 烧了 1500 万 token）。这里给硬上限。
+            spent = main_prompt_tokens + main_completion_tokens
+            if self.config.max_turn_tokens > 0 and spent >= self.config.max_turn_tokens:
+                self.log.append(
+                    "notice",
+                    {
+                        "text": (
+                            f"本轮累计 {spent:,} token 超过预算 "
+                            f"{self.config.max_turn_tokens:,}，收尾"
+                        ),
+                        "kind": "budget",
+                    },
+                )
+                return self._close(
+                    turn_id, steps, "budget", None, compactions,
                     main_prompt_tokens, main_completion_tokens,
                     main_cached_tokens, started,
                 )

@@ -66,6 +66,10 @@ class Config:
     tool_timeout_s: float = 120.0
     max_retries: int = 2
     retry_backoff_s: tuple[float, ...] = (1.0, 3.0)
+    # 单轮累计 token 上限（prompt + completion）；0 = 不限制。
+    # 重复守卫按"工具+参数"去重，抓不到"参数每次不同的长命令循环"
+    # （实测一次 80 步 bash 烧了 1500 万 token），这里兜底。
+    max_turn_tokens: int = 2_000_000
     # 对称抖动比例（0~1）：每次退避乘 1±ratio 的均匀随机数，避免重试风暴。
     # 参照 DSH retry-policy 的 jitterRatio=0.1。
     retry_jitter: float = 0.1

@@ -1,4 +1,4 @@
-"""卡 20：subagent。
+﻿"""卡 20：subagent。
 
 子 agent 是一个**全新的**循环：自己的日志、自己的工作区视图、自己的步数预算。
 它不继承父会话的历史，也不把日志合并回父日志——父进程只拿到一段最终文本。
@@ -124,7 +124,7 @@ def run_subagent(
             reason=result.reason,
             prompt_tokens=getattr(result, "prompt_tokens", 0),
             completion_tokens=getattr(result, "completion_tokens", 0),
-            truncated=result.reason in {"max_steps", "timeout"},
+            truncated=result.reason in {"max_steps", "timeout", "budget"},
             log_path=str(agent.log.path),
         )
     except Exception as exc:  # noqa: BLE001
