@@ -135,6 +135,15 @@ def aggregate_tools(records: list[dict]) -> dict[str, dict]:
     return dict(stats)
 
 
+def two_arm_delta(records: list[dict], tasks: set[str] | None, metric: str = "convention_ok") -> float | None:
+    """只有 L 与 DpC 两臂时的直接差分（不是 DiD，标注清楚）。"""
+    left = _rate(records, "DpC", metric, tasks)
+    right = _rate(records, "L", metric, tasks)
+    if left is None or right is None:
+        return None
+    return left - right
+
+
 def did(records: list[dict], tasks: set[str] | None, metric: str = "convention_ok") -> float | None:
     """(DpC − DvC) − (Dp − Dv)：分层在压缩下的净效应。"""
     rates = {arm: _rate(records, arm, metric, tasks) for arm in CONVENTION_GROUP}
@@ -241,13 +250,19 @@ def main(argv: list[str] | None = None) -> int:
         for record in records
         if record["category"] == "convention"
     }
-    print("\n表 3 · 差分（DiD = (DpC − DvC) − (Dp − Dv)）")
+    print("\n表 3 · 差分")
+    missing = [arm for arm in CONVENTION_GROUP if arm not in {r["arm"] for r in records}]
+    if missing:
+        print(f"  （缺臂 {missing}，DiD 无法计算；退化为二臂直接差分 DpC − L）")
     for label, scope in (("convention 子集", convention_tasks), ("全部任务", None)):
-        value = did(records, scope, args.metric)
+        value = did(records, scope, args.metric) if not missing else two_arm_delta(
+            records, scope, args.metric
+        )
         if value is None:
             print(f"  {label:16s} 缺数据，无法计算")
         else:
-            print(f"  {label:16s} {value:+.3f}")
+            tag = "DiD" if not missing else "Δ(DpC−L)"
+            print(f"  {label:16s} {value:+.3f}   [{tag}]")
     print(
         f"  配对样本：convention {len(convention_tasks)} 个任务 × "
         f"{max(1, len([r for r in records if r['arm'] == 'L']))} 次"
