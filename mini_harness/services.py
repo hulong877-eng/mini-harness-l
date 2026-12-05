@@ -202,6 +202,10 @@ class CoreProvider(Provider):
         log = LogStore(state / "session.jsonl", workspace=Path(s.workspace))
         registry = ToolRegistry(shell)
         settings = Settings.load(s.config.settings_path)
+        # 权限档位（preset）在运行期覆盖 bash 策略；settings.json 仍是默认值来源
+        override = getattr(s.config, "bash_policy_override", None)
+        if override:
+            settings.bash_policy = override
         answerer = s.answerer or AutoApprove()
         approval = Approval(
             log=log,

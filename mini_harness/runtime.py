@@ -48,6 +48,8 @@ _ARM_ALIASES = {"D": "Dp", "DC": "DpC"}
 class Config:
     workspace: Path
     model: str = "deepseek-chat"
+    # 运行期覆盖 bash 策略（Web 前端的权限档位用）；None = 用 settings.json
+    bash_policy_override: str | None = None
     base_url: str = "https://api.deepseek.com/v1"
     api_key: str = field(default="", repr=False)
     # 卡 32 修：web 工具与主模型解耦。None 表示跟随 base_url/api_key
@@ -214,12 +216,15 @@ class OpenAICompatLLM:
         model: str,
         temperature: float = 0.0,
         timeout_s: float = 180.0,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.temperature = temperature
         self.timeout_s = timeout_s
+        # OpenAI 兼容字段；不设就不发，避免不支持它的端点报 400
+        self.reasoning_effort = reasoning_effort
         # R2：响应体里的真实模型名，用来发现"请求的模型"与"服务的模型"不一致。
         self.last_model: str | None = None
 
@@ -239,6 +244,8 @@ class OpenAICompatLLM:
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
