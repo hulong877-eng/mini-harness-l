@@ -117,9 +117,33 @@ def run_check(workspace: Path, source: str | None) -> tuple[bool | None, str]:
     # P0-4：`-P` 不把 cwd 放进 sys.path，`-I` 忽略 PYTHONPATH 与用户 site；
     # 再把 cwd 追加到末尾，任务代码仍能 import src.*，但 stdlib 优先。
     prelude = "import os, sys; sys.path.append(os.getcwd())\n"
+    # 断言失败(1) 和脚本崩溃(2) 退出码不同才能区分"学生没做"和"评分器坏了"
+    # 语义：检查脚本自己写坏了（编译失败）= 评分器故障；执行中抛任何异常
+    # （学生模块不存在、类型不对、文件没有）= 这份提交没达到要求 = 判 False。
+    wrapped = (
+        prelude
+        + "import traceback\n"
+        + f"SRC = {source!r}\n"
+        + "try:\n"
+        + "    CODE = compile(SRC, '<check>', 'exec')\n"
+        + "except SyntaxError:\n"
+        + "    traceback.print_exc()\n"
+        + "    raise SystemExit(2)\n"
+        + "try:\n"
+        + "    exec(CODE, {'__name__': '__check__'})\n"
+        + "except AssertionError:\n"
+        + "    print('__CHECK_FAILED__')\n"
+        + "    raise SystemExit(1)\n"
+        + "except SystemExit:\n"
+        + "    raise\n"
+        + "except BaseException:\n"
+        + "    traceback.print_exc()\n"
+        + "    print('__CHECK_ERROR__')\n"
+        + "    raise SystemExit(1)\n"
+    )
     try:
         completed = subprocess.run(
-            [sys.executable, "-I", "-P", "-c", prelude + source],
+            [sys.executable, "-I", "-P", "-c", wrapped],
             cwd=str(workspace),
             capture_output=True,
             timeout=120,
@@ -128,7 +152,16 @@ def run_check(workspace: Path, source: str | None) -> tuple[bool | None, str]:
         return False, "check timed out"
     stdout = completed.stdout.decode("utf-8", errors="replace")[-800:]
     stderr = completed.stderr.decode("utf-8", errors="replace")[-800:]
-    return completed.returncode == 0, (stdout + stderr).strip()
+    detail = (stdout + stderr).strip()
+    if completed.returncode == 0:
+        return True, detail
+    if completed.returncode == 1 and (
+        "__CHECK_FAILED__" in stdout or "__CHECK_ERROR__" in stdout
+    ):
+        return False, detail
+    # 其余情况（脚本自己抛异常、语法错误）是评分器故障：返回 None 让聚合排除，
+    # 不能当成"学生 0 分"。
+    return None, "check crashed: " + detail[-400:]
 
 
 def _rotate_previous(out_dir: Path, rep: int) -> str | None:
