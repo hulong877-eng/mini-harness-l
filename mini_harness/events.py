@@ -22,6 +22,7 @@ EVENT_TYPES: tuple[str, ...] = (
     "user_message",
     "assistant_message",
     "tool_result",
+    "session_attribute",
     "approval_asked",
     "approval_decided",
     "compaction_start",
@@ -38,6 +39,8 @@ EVENT_TYPES: tuple[str, ...] = (
 
 # 每种类型的必填键。键必须在，值可为 None。
 REQUIRED: dict[str, tuple[str, ...]] = {
+    # key 是 title/pinned/archived，value 是新值（注意别和日志头 session_meta 重名）
+    "session_attribute": ("key", "value"),
     "turn_start": ("turn_id", "input_source"),
     "turn_end": ("turn_id", "reason", "steps"),
     "user_message": ("text", "source"),

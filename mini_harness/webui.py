@@ -285,6 +285,11 @@ class Hub:
     # ---------- 对话 ----------
 
     def send(self, text: str) -> bool:
+        meta = session_meta(Path(self.settings.workspace), self.session_id or "")
+        if meta.get("archived"):
+            # 对齐 DSH 的 ArchivedSessionGate：归档会话拒绝新 prompt
+            self.push("notice", {"text": "这个会话已归档，先取消归档再继续"})
+            return False
         with self.lock:
             if self.busy:
                 return False
@@ -430,6 +435,45 @@ def read_session(workspace: Path, session: str) -> list[dict]:
     return rows
 
 
+def session_meta(workspace: Path, session: str) -> dict:
+    """标题/置顶/归档都存在日志里（session_meta 事件），最后一条生效。"""
+    meta: dict = {}
+    if not session:
+        return meta
+    log = Path(workspace) / ".mini-harness" / "sessions" / session / "session.jsonl"
+    if not log.is_file():
+        return meta
+    try:
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"session_attribute"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") != "session_attribute":
+                continue
+            payload = event.get("payload") or {}
+            meta[str(payload.get("key"))] = payload.get("value")
+    except OSError:
+        return meta
+    return meta
+
+
+def append_session_meta(workspace: Path, session: str, key: str, value) -> bool:
+    """写一条 session_meta 事件（只追加，不改历史）。"""
+    if not session:
+        return False
+    path = Path(workspace) / ".mini-harness" / "sessions" / session / "session.jsonl"
+    if not path.parent.is_dir():
+        return False
+    from .log import LogStore
+
+    log = LogStore(path, repair_on_open=False)
+    log.append("session_attribute", {"key": key, "value": value})
+    return True
+
+
 def session_blank(workspace: Path, session: str) -> bool:
     """"空白" = 还没开始过任何一轮（没有 user_message）。DSH 会复用这种会话。"""
     if not session:
@@ -473,7 +517,7 @@ def list_sessions(workspace: Path) -> list[dict]:
     if not root.is_dir():
         return []
     rows = []
-    for entry in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)[:50]:
+    for entry in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)[:200]:
         log = entry / "session.jsonl"
         if not log.is_file():
             continue
@@ -491,13 +535,16 @@ def list_sessions(workspace: Path) -> list[dict]:
         except OSError:
             pass
         mtime = entry.stat().st_mtime
+        meta = session_meta(workspace, entry.name)
+        title = str(meta.get("title") or preview or "新会话")
         rows.append(
             {
                 "id": entry.name,
-                # 没有内容就叫"新会话"，有内容用第一句当标题（同 DSH）
-                "title": preview or "新会话",
+                "title": title,
                 "blank": not preview,
                 "preview": preview,
+                "pinned": bool(meta.get("pinned")),
+                "archived": bool(meta.get("archived")),
                 "mtime": mtime,
                 "rel": _rel_time(mtime),
             }
@@ -569,6 +616,11 @@ class Handler(BaseHTTPRequestHandler):
                 }
             )
             return
+        if parsed.path == "/api/session/meta":
+            query = parse_qs(parsed.query)
+            session = (query.get("id") or [""])[0]
+            self._json(session_meta(Path(self.hub.settings.workspace), session))
+            return
         if parsed.path == "/api/tasks":
             self._json({"tasks": self.hub.list_tasks()})
             return
@@ -623,6 +675,27 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": f"{type(exc).__name__}: {exc}"}, 400)
                 return
             self._json({"ok": True})
+            return
+        if parsed.path == "/api/session/meta":
+            workspace = Path(self.hub.settings.workspace)
+            session = str(payload.get("id") or "")
+            changed = {}
+            for key in ("title", "pinned", "archived"):
+                if key in payload:
+                    append_session_meta(workspace, session, key, payload[key])
+                    changed[key] = payload[key]
+            if not changed:
+                self._json({"error": "nothing to change"}, 400)
+                return
+            if changed.get("archived") is True and session == self.hub.session_id:
+                # DSH 的 ArchivedSessionGate：归档后拒绝新的 prompt
+                self.hub.push("notice", {"text": "会话已归档，取消归档后才能继续对话"})
+            # 重命名/置顶不该往对话里刷提示；只有归档需要一个说明
+            if changed.get("archived") is True:
+                self.hub.push("notice", {"text": f"会话已归档：{session}"})
+            elif changed.get("archived") is False:
+                self.hub.push("notice", {"text": f"会话已取消归档：{session}"})
+            self._json({"ok": True, "meta": session_meta(workspace, session)})
             return
         if parsed.path == "/api/newsession":
             workspace = Path(self.hub.settings.workspace)

@@ -208,6 +208,40 @@ class WebUiEndToEnd(unittest.TestCase):
         self.assertFalse(result["reused"])
         self.assertNotEqual(result["session"], old)
 
+
+    def test_rename_pin_archive_roundtrip(self):
+        """标题/置顶/归档都写进日志，读回来必须一致（DSH 用事件存这些）。"""
+        sid = self._get("/api/status")["session"]
+        self._post("/api/session/meta", {"id": sid, "title": "改过的名字"})
+        row = next(r for r in self._get("/api/sessions")["sessions"] if r["id"] == sid)
+        self.assertEqual(row["title"], "改过的名字")
+
+        self._post("/api/session/meta", {"id": sid, "pinned": True})
+        row = next(r for r in self._get("/api/sessions")["sessions"] if r["id"] == sid)
+        self.assertTrue(row["pinned"])
+
+        self._post("/api/session/meta", {"id": sid, "archived": True})
+        row = next(r for r in self._get("/api/sessions")["sessions"] if r["id"] == sid)
+        self.assertTrue(row["archived"])
+
+        meta = self._get(f"/api/session/meta?id={sid}")
+        self.assertEqual(meta["title"], "改过的名字")
+        self.assertTrue(meta["archived"])
+
+    def test_archived_session_refuses_new_prompt(self):
+        """对齐 DSH 的 ArchivedSessionGate：归档后不接受新 prompt。"""
+        sid = self._get("/api/status")["session"]
+        self._post("/api/session/meta", {"id": sid, "archived": True})
+        import urllib.error
+
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._post("/api/send", {"text": "归档了还能说话吗"})
+        self.assertEqual(caught.exception.code, 409)
+
+        # 取消归档后恢复
+        self._post("/api/session/meta", {"id": sid, "archived": False})
+        self.assertTrue(self._post("/api/send", {"text": "现在可以了"})["ok"])
+
     def test_page_is_served(self):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=10) as r:
             html = r.read().decode()

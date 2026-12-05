@@ -21,6 +21,14 @@ aside{width:240px;flex:0 0 240px;background:var(--panel);border-right:1px solid 
 .item .title{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .item .rel{font-size:11px;color:var(--dim);flex:0 0 auto}
 .item .id{font-size:11px;color:var(--dim)}
+.item .acts{display:none;gap:4px;margin-top:2px}
+.item:hover .acts{display:flex}
+.item .acts button{font-size:11px;padding:2px 6px;border-radius:6px;border:1px solid var(--line);background:#1d2330;color:var(--dim);cursor:pointer}
+.item .acts button:hover{color:var(--fg);border-color:var(--acc)}
+.item.pinned .title::before{content:"📌 ";font-size:11px}
+.item.archived{opacity:.55}
+.archtoggle{padding:8px 14px;font-size:12px;color:var(--dim);cursor:pointer;border-top:1px solid var(--line)}
+.archtoggle:hover{color:var(--fg)}
 main{flex:1;display:flex;flex-direction:column;min-width:0}
 header{display:flex;gap:10px;align-items:center;padding:9px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
 header .ttl{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34%}
@@ -231,7 +239,33 @@ async function switchTab(t){tab=t;
   document.getElementById('newbtn').style.display=t==='sessions'?'':'none';
   t==='tasks'?refreshTasks():refreshSessions();
 }
-let sessionSig='';
+let sessionSig='',showArchived=false;
+function sessionRow(s){
+  const div=el('div','item'+(s.id===status.session?' on':'')+(s.pinned?' pinned':'')+(s.archived?' archived':''));
+  const row2=el('div','row2');
+  row2.append(el('span','title',s.title||'新会话'));
+  row2.append(el('span','rel',s.rel||''));
+  div.append(row2);div.append(el('div','id',s.id));
+  const acts=el('div','acts');
+  const mk=(label,fn)=>{const b=el('button',null,label);b.onclick=e=>{e.stopPropagation();fn()};return b};
+  acts.append(
+    mk('重命名',()=>renameSession(s)),
+    mk(s.pinned?'取消置顶':'置顶',()=>setMeta(s.id,{pinned:!s.pinned})),
+    mk(s.archived?'取消归档':'归档',()=>setMeta(s.id,{archived:!s.archived}))
+  );
+  div.append(acts);
+  div.onclick=()=>replay(s.id);
+  return div;
+}
+async function setMeta(id,changes){
+  await fetch('/api/session/meta',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,...changes})});
+  sessionSig='';refreshSessions();
+}
+async function renameSession(s){
+  const name=window.prompt('会话名称',s.title||'');
+  if(name===null||!name.trim())return;
+  await setMeta(s.id,{title:name.trim()});
+}
 async function refreshSessions(){
   if(tab!=='sessions')return;
   const r=await fetch('/api/sessions');const d=await r.json();
@@ -240,16 +274,18 @@ async function refreshSessions(){
   sessionSig=sig;
   const box=document.getElementById('list');box.innerHTML='';
   let title='新会话';
-  const visible=(d.sessions||[]).filter(s=>!s.blank||s.id===(viewSession||status.session));
-  visible.forEach(s=>{
-    const div=el('div','item');
-    if(s.id===status.session){div.className='item on';title=s.title||'新会话'}
-    const row2=el('div','row2');
-    row2.append(el('span','title',s.title||'新会话'));
-    row2.append(el('span','rel',s.rel||''));
-    div.append(row2);div.append(el('div','id',s.id));
-    div.onclick=()=>replay(s.id);box.append(div);
-  });
+  const all=d.sessions||[];
+  const shown=all.filter(s=>!s.blank||s.id===(viewSession||status.session));
+  const archived=shown.filter(s=>s.archived);
+  const live=shown.filter(s=>!s.archived)
+    .sort((a,b)=>(b.pinned?1:0)-(a.pinned?1:0)||b.mtime-a.mtime);
+  for(const s of live)box.append(sessionRow(s));
+  if(archived.length){
+    const tg=el('div','archtoggle','已归档 ('+archived.length+') '+(showArchived?'▾':'▸'));
+    tg.onclick=()=>{showArchived=!showArchived;sessionSig='';refreshSessions()};
+    box.append(tg);
+    if(showArchived)for(const s of archived)box.append(sessionRow(s));
+  }
   document.getElementById('sessiontitle').textContent=title;
 }
 async function refreshTasks(){
