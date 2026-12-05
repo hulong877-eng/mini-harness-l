@@ -46,6 +46,8 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;back
 .composer button{background:var(--acc);border:0;color:#fff;border-radius:10px;padding:0 16px;cursor:pointer;font:inherit}
 .notice{margin:8px 0;padding:6px 10px;border-left:3px solid var(--acc);color:var(--dim);font-size:13px;max-width:900px}
 .err{margin:8px 0;padding:8px 10px;border-left:3px solid var(--err);color:#ffb4ae;font-size:13px;max-width:900px}
+.caret{display:inline-block;width:7px;height:15px;background:var(--acc);vertical-align:-2px;animation:b 1s steps(2) infinite}
+@keyframes b{50%{opacity:0}}
 .trace{max-width:900px;margin:8px 0;border:1px solid var(--line);border-radius:8px;background:#12161e}
 .trace summary{cursor:pointer;padding:6px 10px;color:var(--dim);font-size:12.5px}
 .trace table{width:100%;border-collapse:collapse;font-size:12px}
@@ -79,7 +81,8 @@ textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;back
 let cursor=0,busy=false,cur=null,status={};
 const log=document.getElementById('log'),inp=document.getElementById('inp');
 function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
-function scroll(){log.scrollTop=log.scrollHeight}
+function atBottom(){return log.scrollHeight-log.scrollTop-log.clientHeight<80}
+function scroll(){const stick=atBottom();if(stick)log.scrollTop=log.scrollHeight}
 function addUser(t){const m=el('div','msg user');m.append(el('div','avatar','我'));const b=el('div','body');b.textContent=t;m.append(b);log.append(m);scroll()}
 function assistant(){if(cur&&cur.parentNode)return cur;const m=el('div','msg bot');m.append(el('div','avatar','AI'));const b=el('div','body');m.append(b);log.append(m);cur=b;scroll();return b}
 function notice(t){log.append(el('div','notice',t));scroll()}
@@ -91,6 +94,11 @@ function toolCard(name,args,result){
   d.append(pre);log.append(d);scroll();
 }
 function errm(t){log.append(el('div','err',t));scroll()}
+function markCaret(){
+  document.querySelectorAll('.caret').forEach(c=>c.remove());
+  const b=cur;if(b)b.append(el('span','caret'));
+}
+function clearCaret(){document.querySelectorAll('.caret').forEach(c=>c.remove())}
 function riskBadge(r){const s=el('span','risk '+(r||'read'),({danger:'危险',write:'会改文件',exec:'执行命令',read:'只读'})[r]||r);return s}
 
 function approval(ev){
@@ -198,20 +206,21 @@ async function poll(){
   try{
     const r=await fetch('/api/events?since='+cursor);const data=await r.json();
     cursor=data.next;busy=data.busy;
+    if(!busy)clearCaret();
     document.getElementById('st').textContent=busy?'运行中…':'空闲';
     for(const ev of data.events){
       if(ev.kind==='user')addUser(ev.text);
-      else if(ev.kind==='delta')assistant().textContent+=ev.text;
+      else if(ev.kind==='delta'){const b=assistant();b.textContent+=ev.text;markCaret()}
       else if(ev.kind==='approval'){cur=null;approval(ev)}
       else if(ev.kind==='approval_done')notice('审批：'+ev.outcome);
       else if(ev.kind==='ask')askBox(ev);
       else if(ev.kind==='notice')notice(ev.text);
       else if(ev.kind==='error')errm(ev.message);
-      else if(ev.kind==='done'){cur=null;notice('完成 · '+ev.reason+' · '+ev.steps+' 步 · prompt '+ev.prompt_tokens);traceTable(ev.trace);refreshSessions()}
+      else if(ev.kind==='done'){clearCaret();cur=null;notice('完成 · '+ev.reason+' · '+ev.steps+' 步 · prompt '+ev.prompt_tokens);traceTable(ev.trace);refreshSessions()}
       else if(ev.kind==='hello')refreshSessions();
     }
   }catch(e){}
-  setTimeout(poll,500);
+  setTimeout(poll,150);
 }
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
 inp.addEventListener('input',()=>{inp.style.height='auto';inp.style.height=Math.min(inp.scrollHeight,160)+'px'});
