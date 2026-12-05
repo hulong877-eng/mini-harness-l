@@ -29,8 +29,9 @@ TOOL_NOTES = (
 )
 
 
-# 会随步骤变化的分区：不能进 system 前缀（否则缓存每步失效），改由 render_state()
-# 放到历史末尾。实测把 time/board/changes 放进 system 时，DeepSeek 缓存命中率只有 0.9%。
+# 会随步骤变化的分区：不能进 system 前缀（否则服务端前缀缓存每步失效），
+# 改由 render_state() 放到历史末尾。项目本身不实现缓存；命中率来自提供商 usage
+# 里的 prompt_cache_hit_tokens。实测放进 system 时命中率只有 0.9%。
 VOLATILE_SECTIONS = ("changes", "board", "plan", "time")
 
 
@@ -68,7 +69,7 @@ class SystemPrompt:
             ("tool_notes", self.tool_notes),
         ]
         if not include_volatile:
-            # 缓存优化：system 前缀必须稳定，否则每一步都 miss（实测命中率 0.9%）。
+            # 让服务端前缀缓存生效：system 前缀必须稳定，否则每一步都 miss（实测 0.9%）。
             # 会变的分区改由 render_state() 放到历史末尾。
             sections = [
                 (name, body) for name, body in sections if name not in VOLATILE_SECTIONS

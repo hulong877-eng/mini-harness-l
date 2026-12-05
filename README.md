@@ -155,7 +155,7 @@ python -m eval.report --results eval/results/clean-YYYY-MM-DD
 ```
 
 报告输出九张表：按臂 / 留出集 vs 调优 / 一票否决与错题集 / pass@k 与 pass^k /
-过程评测 / 配对矩阵 / 差分 / 缓存成本 / 工具耗时。
+过程评测 / 配对矩阵 / 差分 / 服务端缓存命中 / 工具耗时。
 
 ---
 
