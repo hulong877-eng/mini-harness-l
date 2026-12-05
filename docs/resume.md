@@ -7,7 +7,7 @@
 
 ## 简历四行
 
-1. **独立设计并实现本地 Agent 内核**（8,000+ 行 Python，Pydantic + httpx，23 工具，439 用例，
+1. **独立设计并实现本地 Agent 内核**（8,000+ 行 Python，Pydantic + httpx，23 工具，446 用例，
    CI 在 Windows/Ubuntu × Py3.11/3.12 四组合绿）：只追加事件日志 + 唯一投影，
    压缩/剪枝都是可回放的表面替换。
 2. **实现崩溃一致性**：工具副作用前写 `tool_intent`（目标文件 sha256），

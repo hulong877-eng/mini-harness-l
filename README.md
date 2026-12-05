@@ -1,7 +1,7 @@
 # mini-harness
 
 [![CI](https://github.com/hulong877-eng/mini-harness-l/actions/workflows/ci.yml/badge.svg)](https://github.com/hulong877-eng/mini-harness-l/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/tests-439%20passing-brightgreen)](tests/)
+[![tests](https://img.shields.io/badge/tests-446%20passing-brightgreen)](tests/)
 [![python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)](pyproject.toml)
 
 单机本地运行的 Agent 内核。不是平台、不是产品——是模型和工具之间那一层：
@@ -28,7 +28,7 @@ git clone https://github.com/hulong877-eng/mini-harness-l && cd mini-harness-l
 # 1. 离线自检：一次性临时工作区，6 项断言，不联网不花钱
 python -m mini_harness smoke
 
-# 2. 全量测试（439 个用例，约 80s）
+# 2. 全量测试（446 个用例，约 80s）
 python -m unittest discover -s tests -t .
 
 # 3. 离线门禁：压缩触发 / 任务判别力 / 评分器防劫持
@@ -181,7 +181,7 @@ mini_harness/
   shell.py boundary.py approval.py settings.py hooks.py jobs.py web.py mcp.py   执行与安全（第 5 层）
   runtime.py session_index.py cli.py task_runner.py webui.py   可观测与入口 / 并发 / 本地界面（第 6 层）
 eval/      32 任务 · 判分 · 矩阵执行 · 报告 · 门禁
-tests/     439 用例 + repro/（可独立跑的复现脚本）
+tests/     446 用例 + repro/（可独立跑的复现脚本）
 docs/      notes（29 篇决策笔记）· archive（已过时的旧设计）
 ```
 
