@@ -256,6 +256,38 @@ def _run_smoke(agent) -> int:
     return 0
 
 
+def _cmd_archive(workspace: Path, session: str | None, all_finished: bool) -> int:
+    """显式归档：gzip 到 .mini-harness/archive/，原日志删除、元数据保留。"""
+    from .archive import archive_session
+
+    root = Path(workspace) / ".mini-harness" / "sessions"
+    if session:
+        targets = [session]
+    elif all_finished:
+        targets = []
+        for directory in sorted(p for p in root.glob("*") if p.is_dir()):
+            log = directory / "session.jsonl"
+            if not log.is_file():
+                continue
+            if '"turn_end"' in log.read_text(encoding="utf-8", errors="replace"):
+                targets.append(directory.name)
+    else:
+        print("要么给 --session <id>，要么给 --all-finished", file=sys.stderr)
+        return 2
+
+    done = 0
+    for name in targets:
+        try:
+            target = archive_session(workspace, name)
+        except FileNotFoundError as exc:
+            print(f"跳过 {name}：{exc}", file=sys.stderr)
+            continue
+        print(f"已归档 {name} → {target.name}")
+        done += 1
+    print(f"共归档 {done} 个会话")
+    return 0
+
+
 def _cmd_repair(workspace: Path, session: str | None, rewrite: bool) -> int:
     """报告坏行、缺结果的调用；可选剔除坏行后重写（先备份）。"""
     from .log import LogStore
@@ -322,6 +354,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("chat", help="交互模式")
     run_parser = sub.add_parser("run", help="跑一轮就退出")
     run_parser.add_argument("prompt")
+    archive_parser = sub.add_parser("archive", help="把完成的会话日志压缩归档")
+    archive_parser.add_argument("--session", help="要归档的会话 id")
+    archive_parser.add_argument(
+        "--all-finished", action="store_true", help="归档所有已结束（有 turn_end）的会话"
+    )
     repair_parser = sub.add_parser("repair", help="检查并修复会话日志（坏行 / 缺结果）")
     repair_parser.add_argument("--session", help="只处理这个会话 id")
     repair_parser.add_argument(
@@ -376,6 +413,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{hit.session_id}  {hit.turn_id}  {hit.role:9s}  {hit.snippet}")
         print(f"共 {len(hits)} 条")
         return 0
+
+    if args.command == "archive":
+        return _cmd_archive(workspace, args.session, args.all_finished)
 
     if args.command == "repair":
         return _cmd_repair(workspace, args.session, args.rewrite)

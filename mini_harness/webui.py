@@ -379,16 +379,27 @@ def _risk_of(tool: str, arguments: dict | None) -> str:
 
 
 def read_session(workspace: Path, session: str) -> list[dict]:
+    """回放：普通日志读不到就回退到归档 gz。"""
     """把一次会话的日志投影成前端能渲染的事件流（只读回放）。"""
     if not session or "/" in session or "\\" in session or ".." in session:
         return []
     log = Path(workspace) / ".mini-harness" / "sessions" / session / "session.jsonl"
-    if not log.is_file():
-        return []
+    if log.is_file():
+        try:
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+    else:
+        from .archive import read_archived
+
+        try:
+            text = read_archived(Path(workspace), session)
+        except (OSError, ValueError):
+            return []
     rows: list[dict] = []
     try:
-        with log.open(encoding="utf-8", errors="replace") as handle:
-            for line in handle:
+        if True:
+            for line in text.splitlines():
                 try:
                     event = json.loads(line)
                 except ValueError:
@@ -519,19 +530,34 @@ def list_sessions(workspace: Path) -> list[dict]:
     rows = []
     for entry in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)[:200]:
         log = entry / "session.jsonl"
+        archived = None
         if not log.is_file():
-            continue
+            from .archive import archived_meta
+
+            archived = archived_meta(Path(workspace), entry.name)
+            if archived is None:
+                continue  # 目录里既没日志也没归档：跳过
         preview = ""
+        source_text = ""
+        if archived is not None:
+            try:
+                from .archive import read_archived
+
+                source_text = read_archived(Path(workspace), entry.name)
+            except (OSError, ValueError):
+                source_text = ""
         try:
-            with log.open(encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
-                    if event.get("type") == "user_message":
-                        preview = str((event.get("payload") or {}).get("text") or "")[:60]
-                        break
+            lines = source_text.splitlines() if archived is not None else log.open(
+                encoding="utf-8", errors="replace"
+            )
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("type") == "user_message":
+                    preview = str((event.get("payload") or {}).get("text") or "")[:60]
+                    break
         except OSError:
             pass
         mtime = entry.stat().st_mtime
