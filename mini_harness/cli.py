@@ -277,6 +277,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("chat", help="交互模式")
     run_parser = sub.add_parser("run", help="跑一轮就退出")
     run_parser.add_argument("prompt")
+    web_parser = sub.add_parser("web", help="本地 Web 前端（浏览器里聊天）")
+    web_parser.add_argument("--port", type=int, default=8777)
+    web_parser.add_argument("--host", default="127.0.0.1")
     run_parser.add_argument(
         "--yes", action="store_true",
         help="自动批准本轮写操作（没有 TTY 可应答时必需）",
@@ -359,6 +362,11 @@ def main(argv: list[str] | None = None) -> int:
                 state_dir=smoke_workspace / ".mini-harness",
             )
             return _run_smoke(smoke_agent)
+
+    if args.command == "web":
+        from .webui import serve
+
+        return serve(workspace, host=args.host, port=args.port, arm=args.arm)
 
     config = Config.from_env(workspace, arm=args.arm)
     config.stream = args.command in {None, "chat", "run"}

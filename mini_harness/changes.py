@@ -11,10 +11,21 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SKIP_DIRS = {".git", ".mini-harness", "node_modules", "__pycache__", ".venv", "venv"}
+SKIP_DIRS = {
+    ".git", ".mini-harness", "node_modules", "__pycache__", ".venv", "venv",
+    "dist", "build", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+}
+# 评测产物可能有几千个 trace、上 GB，绝不能每轮都去算哈希
+SKIP_PREFIXES = ("eval/results", "results/")
+# 超过这个大小的文件不参与变化追踪（读一遍就要几秒，而且没有 diff 价值）
+MAX_HASH_BYTES = 2 * 1024 * 1024
+MAX_FILES = 800
+# 每轮都扫一遍：给死时间预算，超了就标 truncated，绝不能让一轮卡在这里
+MAX_SECONDS = 0.8
 MAX_FILE_BYTES = 64 * 1024
 MAX_TOTAL_BYTES = 8 * 1024 * 1024
 MAX_PATCH_CHARS = 2_000
@@ -23,6 +34,8 @@ MAX_PATCH_CHARS = 2_000
 @dataclass
 class Snapshot:
     files: dict[str, dict] = field(default_factory=dict)
+    # 命中文件数上限时为 True：system 里要说明"变化追踪已截断"
+    truncated: bool = False
 
     def __len__(self) -> int:
         return len(self.files)
@@ -35,8 +48,18 @@ def capture(root: Path) -> Snapshot:
     if not root.is_dir():
         return snapshot
 
-    for path in sorted(root.rglob("*")):
+    started = time.perf_counter()
+    for path in root.rglob("*"):
+        if len(snapshot.files) >= MAX_FILES:
+            snapshot.truncated = True
+            break
+        if time.perf_counter() - started > MAX_SECONDS:
+            snapshot.truncated = True
+            break
         if not path.is_file():
+            continue
+        relative = str(path.relative_to(root)).replace("\\", "/")
+        if relative.startswith(SKIP_PREFIXES):
             continue
         parts = set(path.relative_to(root).parts[:-1])
         if parts & SKIP_DIRS:
@@ -44,6 +67,8 @@ def capture(root: Path) -> Snapshot:
         try:
             size = path.stat().st_size
         except OSError:
+            continue
+        if size > MAX_HASH_BYTES:
             continue
         try:
             raw = path.read_bytes()
