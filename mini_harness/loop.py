@@ -232,20 +232,34 @@ class AgentLoop:
             # 注入决策的唯一来源（P1：原先 loop 自己判 doc_mode，
             # 导致 MemoryManager.doc_text_for_system 成了没人调用的死代码）
             system_doc = self.memory.doc_text_for_system(doc_text)
-            # 卡 17：分区组装，时间与本轮耗时每步重新注入
+            # 缓存优化：system 只放稳定分区（identity/rules/skills/tool_notes）；
+            # changes/board/plan/time 每步都在变，放进 system 会让前缀缓存整段失效
+            # （实测命中率 0.9%），所以改由 render_state() 挂到历史末尾。
+            changes_text = render_for_system(getattr(self, "_last_changes", {}))
+            board_text = (
+                self.services.board.board_summary() if self.services.board else ""
+            )
+            plan_text = (
+                self.services.plan.system_text() if self.services.plan else ""
+            )
             system = self.system_prompt.render(
                 rules=system_doc,
                 skills=self.skills.summary_line() if self.skills else "",
-                changes=render_for_system(getattr(self, "_last_changes", {})),
-                board=(self.services.board.board_summary() if self.services.board else ""),
-                plan=(self.services.plan.system_text() if self.services.plan else ""),
+                include_volatile=False,
+            )
+            state = self.system_prompt.render_state(
+                changes=changes_text,
+                board=board_text,
+                plan=plan_text,
                 elapsed_s=time.perf_counter() - started,
             )
             tools = self.registry.schemas()
             # 卡 38 修：压缩阈值必须把 system + tools 算进去，否则 surface 估算
             # 永远碰不到阈值（实测 878 vs 真实请求 3959）。
-            overhead = estimate_text_tokens(system) + estimate_text_tokens(
-                json.dumps(tools, ensure_ascii=False)
+            overhead = (
+                estimate_text_tokens(system)
+                + estimate_text_tokens(state)
+                + estimate_text_tokens(json.dumps(tools, ensure_ascii=False))
             )
             compaction = self.compactor.compact_if_needed(
                 "pressure",
@@ -274,6 +288,9 @@ class AgentLoop:
                 messages.append(
                     {"role": "user", "content": "当前任务清单：\n" + render_todos(current_todos)}
                 )
+            # 会变的状态（changes/board/plan/时间）放最后：前面 system+历史 可被缓存。
+            if state:
+                messages.append({"role": "user", "content": state})
             recorded_prompt = self.log.estimate_tokens()
             step_seq_mark = self.log.last_seq()
             request_started = time.perf_counter()

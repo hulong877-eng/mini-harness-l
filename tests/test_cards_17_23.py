@@ -55,7 +55,9 @@ class LoopSystemTests(unittest.TestCase):
         agent = build_agent(config, llm=llm, session_id="prompt")
         agent.run_turn("随便")
         agent.close()
-        return llm.calls[0][0]["content"]
+        # 缓存优化后，会变的分区（time/changes/board/plan）挪到了历史末尾的 state 消息；
+        # 这里返回整条请求的文本，"模型能看到"的契约不变。
+        return "\n".join(str(m.get("content") or "") for m in llm.calls[0])
 
     def test_system_contains_sections_and_rules(self):
         system = self._system()

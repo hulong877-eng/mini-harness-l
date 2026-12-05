@@ -1,4 +1,4 @@
-"""卡 29（每轮变更摘要）的测试。"""
+﻿"""卡 29（每轮变更摘要）的测试。"""
 
 from __future__ import annotations
 
@@ -89,7 +89,7 @@ class TurnSummaryTests(unittest.TestCase):
         agent.run_turn("新建文件")
         agent.run_turn("再来一轮")
 
-        second_system = llm.calls[-1][0]["content"]
+        second_system = "\n".join(str(m.get("content") or "") for m in llm.calls[-1])
         self.assertIn("Last turn:", second_system)
         self.assertIn("new.py", second_system)
 

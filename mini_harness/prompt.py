@@ -29,10 +29,14 @@ TOOL_NOTES = (
 )
 
 
+# 会随步骤变化的分区：不能进 system 前缀（否则缓存每步失效），改由 render_state()
+# 放到历史末尾。实测把 time/board/changes 放进 system 时，DeepSeek 缓存命中率只有 0.9%。
+VOLATILE_SECTIONS = ("changes", "board", "plan", "time")
+
+
 @dataclass
 class SystemPrompt:
     """按分区拼 system。`disabled` 里的区会被整段跳过（连分隔注释都不留）。"""
-
     disabled: tuple[str, ...] = ()
     identity: str = IDENTITY
     tool_notes: str = TOOL_NOTES
@@ -48,6 +52,7 @@ class SystemPrompt:
         plan: str = "",
         now: datetime | None = None,
         elapsed_s: float | None = None,
+        include_volatile: bool = True,
     ) -> str:
         now = now or datetime.now().astimezone()
         sections: list[tuple[str, str]] = [
@@ -62,6 +67,34 @@ class SystemPrompt:
             ("time", self._time_section(now, elapsed_s)),
             ("tool_notes", self.tool_notes),
         ]
+        if not include_volatile:
+            # 缓存优化：system 前缀必须稳定，否则每一步都 miss（实测命中率 0.9%）。
+            # 会变的分区改由 render_state() 放到历史末尾。
+            sections = [
+                (name, body) for name, body in sections if name not in VOLATILE_SECTIONS
+            ]
+        return self._join(sections)
+
+    def render_state(
+        self,
+        *,
+        changes: str = "",
+        board: str = "",
+        plan: str = "",
+        now: datetime | None = None,
+        elapsed_s: float | None = None,
+    ) -> str:
+        """会变的部分（changes / board / plan / time）：放到历史末尾，不污染 system 前缀。"""
+        now = now or datetime.now().astimezone()
+        sections: list[tuple[str, str]] = [
+            ("changes", changes),
+            ("board", board),
+            ("plan", plan),
+            ("time", self._time_section(now, elapsed_s)),
+        ]
+        return self._join(sections)
+
+    def _join(self, sections: list[tuple[str, str]]) -> str:
         blocks: list[str] = []
         self._last_sections = []
         for name, body in sections:

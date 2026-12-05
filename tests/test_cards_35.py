@@ -1,4 +1,4 @@
-"""卡 35（plan mode）的测试。"""
+﻿"""卡 35（plan mode）的测试。"""
 
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ class PlanModeTests(unittest.TestCase):
         agent.services.plan.enter("重构 a.py", agent.log)
 
         agent.run_turn("先说说你的计划")
-        system = llm.calls[0][0]["content"]
+        system = "\n".join(str(m.get("content") or "") for m in llm.calls[0])
         self.assertIn("Plan mode", system)
         self.assertIn("重构 a.py", system)
         # 轮末模型输出被当作计划落盘
