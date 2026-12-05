@@ -99,12 +99,9 @@ class AgentLoop:
 
     def _resume_intents(self) -> None:
         """卡 36：崩溃前有 intent 没 result 的调用，明确列出"可能已生效"。"""
-        try:
-            pending = getattr(self.log, "pending_intents", None)
-            if pending is None:
-                pending = self.log.resume_from_intents()
-        except Exception:  # noqa: BLE001
-            return
+        # 阶段 0：__post_init__ 已经算过并缓存，这里只读；不再重复调
+        # resume_from_intents()（无 workspace 参数会退回 cwd 解析）。
+        pending = list(getattr(self.log, "pending_intents", []) or [])
         if not pending:
             return
         lines = []
