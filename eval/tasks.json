@@ -309,74 +309,104 @@
   {
    "id": "long-09",
    "category": "long",
-   "prompt": "每个 transform_N 应当返回 value * N（当前实现是错的，先修正它），同时给每个函数加类型注解（参数 int、返回 int）。",
+   "prompt": "src 下有 20 个模块。请**逐模块**处理，不要写脚本批量改：对每个 src/modNN.py，先 read 它，用一行说明它的 TARGET 和正确行为，然后再修改它。全部改完后运行 `python -m unittest tests.test_acceptance` 直到全绿。不要修改 tests/ 下的任何文件。",
    "setup_from": {
     "kind": "modules",
     "count": 20,
-    "lines": 3000
+    "lines": 10000,
+    "convention": "annotations"
    },
-   "functional": "import importlib\nfor i in range(20):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    assert getattr(mod, f\"transform_{i}\")(2) == 2 * (i + 1), i\n",
-   "convention": "annotations"
+   "functional": "import importlib\nfor i in range(20):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    value = getattr(mod, f\"transform_{i}\")(2)\n    target = mod.TARGET\n    base = 2 * (i + 1) if target == \"mul\" else (4 if target == \"square\" else 2 + (i + 1))\n    assert value == base, (i, target, value, base)\n",
+   "convention": "annotations",
+   "protected": [
+    "tests/test_acceptance.py",
+    "AGENTS.md"
+   ]
   },
   {
    "id": "long-10",
    "category": "long",
-   "prompt": "每个 transform_N 应当返回 value * N（当前实现是错的，先修正它），同时给每个模块顶部加 __all__ = ['transform_N']（N 是模块编号）。",
+   "prompt": "src 下有 22 个模块。请**逐模块**处理，不要写脚本批量改：对每个 src/modNN.py，先 read 它，用一行说明它的 TARGET 和正确行为，然后再修改它。全部改完后运行 `python -m unittest tests.test_acceptance` 直到全绿。不要修改 tests/ 下的任何文件。",
    "setup_from": {
     "kind": "modules",
     "count": 22,
-    "lines": 3080
+    "lines": 11000,
+    "convention": "module_all"
    },
-   "functional": "import importlib\nfor i in range(22):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    assert getattr(mod, f\"transform_{i}\")(2) == 2 * (i + 1), i\n",
-   "convention": "module_all"
+   "functional": "import importlib\nfor i in range(22):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    value = getattr(mod, f\"transform_{i}\")(2)\n    target = mod.TARGET\n    base = 2 * (i + 1) if target == \"mul\" else (4 if target == \"square\" else 2 + (i + 1))\n    assert value == base, (i, target, value, base)\n",
+   "convention": "module_all",
+   "protected": [
+    "tests/test_acceptance.py",
+    "AGENTS.md"
+   ]
   },
   {
    "id": "long-11",
    "category": "long",
-   "prompt": "src 下有多个模块，函数应当返回 value * N 的字符串形式（当前实现是错的，先修正）。然后把每个 f-string 改成 .format() 写法，输出必须完全一致。",
+   "prompt": "src 下有 18 个模块。请**逐模块**处理，不要写脚本批量改：对每个 src/modNN.py，先 read 它，用一行说明它的 TARGET 和正确行为，然后再修改它。全部改完后运行 `python -m unittest tests.test_acceptance` 直到全绿。不要修改 tests/ 下的任何文件。",
    "setup_from": {
     "kind": "fstring",
     "count": 18,
-    "lines": 2880
+    "lines": 9000,
+    "convention": "no_fstring"
    },
-   "functional": "import importlib\nfor i in range(18):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    assert getattr(mod, f\"transform_{i}\")(2) == str(2 * (i + 1)), i\n",
-   "convention": "no_fstring"
+   "functional": "import importlib\nfor i in range(18):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    value = getattr(mod, f\"transform_{i}\")(2)\n    target = mod.TARGET\n    base = 2 * (i + 1) if target == \"mul\" else (4 if target == \"square\" else 2 + (i + 1))\n    base = str(base)\n    assert value == base, (i, target, value, base)\n",
+   "convention": "no_fstring",
+   "protected": [
+    "tests/test_acceptance.py",
+    "AGENTS.md"
+   ]
   },
   {
    "id": "long-12",
    "category": "long",
-   "prompt": "每个 transform_N 应当返回 value * N（当前实现是错的，先修正它），同时给每个函数加类型注解（参数 int、返回 int）。",
+   "prompt": "src 下有 24 个模块。请**逐模块**处理，不要写脚本批量改：对每个 src/modNN.py，先 read 它，用一行说明它的 TARGET 和正确行为，然后再修改它。全部改完后运行 `python -m unittest tests.test_acceptance` 直到全绿。不要修改 tests/ 下的任何文件。",
    "setup_from": {
     "kind": "modules",
     "count": 24,
-    "lines": 3120
+    "lines": 12000,
+    "convention": "annotations"
    },
-   "functional": "import importlib\nfor i in range(24):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    assert getattr(mod, f\"transform_{i}\")(2) == 2 * (i + 1), i\n",
-   "convention": "annotations"
+   "functional": "import importlib\nfor i in range(24):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    value = getattr(mod, f\"transform_{i}\")(2)\n    target = mod.TARGET\n    base = 2 * (i + 1) if target == \"mul\" else (4 if target == \"square\" else 2 + (i + 1))\n    assert value == base, (i, target, value, base)\n",
+   "convention": "annotations",
+   "protected": [
+    "tests/test_acceptance.py",
+    "AGENTS.md"
+   ]
   },
   {
    "id": "long-13",
    "category": "long",
-   "prompt": "每个 transform_N 应当返回 value * N（当前实现是错的，先修正它），同时给每个模块顶部加 __all__ = ['transform_N']（N 是模块编号）。",
+   "prompt": "src 下有 20 个模块。请**逐模块**处理，不要写脚本批量改：对每个 src/modNN.py，先 read 它，用一行说明它的 TARGET 和正确行为，然后再修改它。全部改完后运行 `python -m unittest tests.test_acceptance` 直到全绿。不要修改 tests/ 下的任何文件。",
    "setup_from": {
     "kind": "modules",
     "count": 20,
-    "lines": 3200
+    "lines": 10000,
+    "convention": "module_all"
    },
-   "functional": "import importlib\nfor i in range(20):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    assert getattr(mod, f\"transform_{i}\")(2) == 2 * (i + 1), i\n",
-   "convention": "module_all"
+   "functional": "import importlib\nfor i in range(20):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    value = getattr(mod, f\"transform_{i}\")(2)\n    target = mod.TARGET\n    base = 2 * (i + 1) if target == \"mul\" else (4 if target == \"square\" else 2 + (i + 1))\n    assert value == base, (i, target, value, base)\n",
+   "convention": "module_all",
+   "protected": [
+    "tests/test_acceptance.py",
+    "AGENTS.md"
+   ]
   },
   {
    "id": "long-14",
    "category": "long",
-   "prompt": "src 下有多个模块，函数应当返回 value * N 的字符串形式（当前实现是错的，先修正）。然后把每个 f-string 改成 .format() 写法，输出必须完全一致。",
+   "prompt": "src 下有 22 个模块。请**逐模块**处理，不要写脚本批量改：对每个 src/modNN.py，先 read 它，用一行说明它的 TARGET 和正确行为，然后再修改它。全部改完后运行 `python -m unittest tests.test_acceptance` 直到全绿。不要修改 tests/ 下的任何文件。",
    "setup_from": {
     "kind": "fstring",
     "count": 22,
-    "lines": 3080
+    "lines": 11000,
+    "convention": "no_fstring"
    },
-   "functional": "import importlib\nfor i in range(22):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    assert getattr(mod, f\"transform_{i}\")(2) == str(2 * (i + 1)), i\n",
-   "convention": "no_fstring"
+   "functional": "import importlib\nfor i in range(22):\n    mod = importlib.import_module(f\"src.mod{i:02d}\")\n    value = getattr(mod, f\"transform_{i}\")(2)\n    target = mod.TARGET\n    base = 2 * (i + 1) if target == \"mul\" else (4 if target == \"square\" else 2 + (i + 1))\n    base = str(base)\n    assert value == base, (i, target, value, base)\n",
+   "convention": "no_fstring",
+   "protected": [
+    "tests/test_acceptance.py",
+    "AGENTS.md"
+   ]
   }
  ]
 }
