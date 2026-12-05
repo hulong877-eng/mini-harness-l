@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -34,7 +35,18 @@ class CancelInterruptTests(unittest.TestCase):
         def run():
             started = time.perf_counter()
             result["res"] = agent.pipeline.execute_batch(
-                [ToolCall("c1", "bash", {"command": "Start-Sleep -Seconds 30", "timeout_ms": 30000})]
+                [
+                    ToolCall(
+                        "c1",
+                        "bash",
+                        {
+                            # 跨平台：Start-Sleep 只在 Windows 有；带引号的绝对
+                            # 路径在 PowerShell 里要 & 前缀。用裸 python 最稳。
+                            "command": 'python -c "import time;time.sleep(30)"',
+                            "timeout_ms": 30000,
+                        },
+                    )
+                ]
             )[0]
             result["elapsed"] = time.perf_counter() - started
 
