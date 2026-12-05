@@ -612,7 +612,8 @@ class AgentLoop:
         return self.services.jobs.close(verify_workspace=verify_workspace)
 
     def cancel(self) -> None:
-        """卡 43：请求取消。在下一个 step 边界生效。"""
+        """请求取消：subprocess 类工具执行中即可生效（读循环轮询，通常 < 1s）；
+        纯 Python 工具不可抢占，在工具边界生效。"""
         self._cancel.set()
 
     def _abort(
