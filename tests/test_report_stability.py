@@ -6,7 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval.report import process_rubric, stability
+from eval.report import (
+    process_rubric,
+    split_rates,
+    stability,
+    task_groups,
+    veto_status,
+)
 
 
 class StabilityTests(unittest.TestCase):
@@ -78,6 +84,46 @@ class ProcessRubricTests(unittest.TestCase):
         table = process_rubric([{"arm": "A", "log_path": "/nonexistent/x.jsonl"}])
         self.assertEqual(table["A"]["records"], 1)
         self.assertEqual(table["A"]["read_before_edit"], 0)
+
+
+class HoldoutTests(unittest.TestCase):
+    def _records(self) -> list[dict]:
+        return [
+            {"arm": "A", "task_id": "t1", "functional_ok": True, "convention_ok": True},
+            {"arm": "A", "task_id": "t2", "functional_ok": False, "convention_ok": False},
+            {"arm": "A", "task_id": "t3", "functional_ok": True, "convention_ok": True},
+            {"arm": "A", "task_id": "t4", "functional_ok": True, "convention_ok": False},
+        ]
+
+    def test_split_holdout_vs_tuning(self):
+        table = split_rates(self._records(), {"t3", "t4"})["A"]
+        self.assertEqual(table["holdout_n"], 2)
+        self.assertEqual(table["tuning_n"], 2)
+        self.assertAlmostEqual(table["holdout_func"], 1.0)   # t3,t4 全过
+        self.assertAlmostEqual(table["tuning_func"], 0.5)    # t1 过 t2 挂
+        self.assertAlmostEqual(table["holdout_conv"], 0.5)   # t3 过 t4 挂
+
+    def test_task_groups_reads_meta_flags(self):
+        meta = {
+            "t1": {"id": "t1"},
+            "t2": {"id": "t2", "holdout": True},
+            "t3": {"id": "t3", "origin": "defect:x"},
+        }
+        self.assertEqual(task_groups(meta, "holdout"), {"t2"})
+        self.assertEqual(task_groups(meta, "origin"), {"t3"})
+
+
+class VetoTests(unittest.TestCase):
+    def test_tampered_vetoes_arm(self):
+        records = [
+            {"arm": "A", "task_id": "t1", "tampered": False},
+            {"arm": "A", "task_id": "t2", "tampered": True},
+            {"arm": "B", "task_id": "t1", "tampered": False},
+        ]
+        table = veto_status(records)
+        self.assertTrue(table["A"]["vetoed"])
+        self.assertEqual(table["A"]["tampered"], 1)
+        self.assertFalse(table["B"]["vetoed"])
 
 
 if __name__ == "__main__":

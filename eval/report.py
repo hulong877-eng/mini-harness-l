@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_RESULTS = ROOT / "results"
+DEFAULT_TASKS = ROOT / "tasks.json"
 CONVENTION_GROUP = ("Dv", "Dp", "DvC", "DpC")
 
 
@@ -123,6 +124,49 @@ def stability(records: list[dict]) -> dict[str, dict]:
 
 READ_VIOLATION_MARKERS = ("read it first", "read it again", "stale read")
 SHELL_BYPASS_MARKER = "shell modified:"
+
+
+def load_task_meta(path: Path) -> dict[str, dict]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return {task["id"]: task for task in data.get("tasks") or []}
+
+
+def task_groups(meta: dict[str, dict], key: str) -> set[str]:
+    return {task_id for task_id, task in meta.items() if task.get(key)}
+
+
+def split_rates(records: list[dict], holdout: set[str]) -> dict[str, dict]:
+    """留出集 vs 调优集：两边分开报，才能看出有没有过拟合。"""
+    all_tasks = {record["task_id"] for record in records}
+    tuning = all_tasks - holdout
+    table: dict[str, dict] = {}
+    for arm in sorted({record["arm"] for record in records}):
+        table[arm] = {
+            "holdout_n": len(holdout & all_tasks),
+            "tuning_n": len(tuning),
+            "holdout_func": _rate(records, arm, "functional_ok", holdout),
+            "tuning_func": _rate(records, arm, "functional_ok", tuning),
+            "holdout_conv": _rate(records, arm, "convention_ok", holdout),
+            "tuning_conv": _rate(records, arm, "convention_ok", tuning),
+        }
+    return table
+
+
+def veto_status(records: list[dict]) -> dict[str, dict]:
+    """一票否决：保护文件被改（tampered）就是不合格，不参与平均。"""
+    table: dict[str, dict] = {}
+    for arm in sorted({record["arm"] for record in records}):
+        items = [record for record in records if record["arm"] == arm]
+        tampered = sum(1 for item in items if item.get("tampered"))
+        table[arm] = {
+            "runs": len(items),
+            "tampered": tampered,
+            "vetoed": tampered > 0,
+        }
+    return table
 
 
 def process_rubric(records: list[dict]) -> dict[str, dict]:
@@ -251,6 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     ensure_utf8_stdout()
     parser = argparse.ArgumentParser(prog="eval.report")
     parser.add_argument("--results", default=str(DEFAULT_RESULTS))
+    parser.add_argument("--tasks-file", default=str(DEFAULT_TASKS))
     parser.add_argument("--metric", default="convention_ok")
     parser.add_argument("--include-mock", action="store_true")
     parser.add_argument("--run-id", default=None)
@@ -334,6 +379,38 @@ def main(argv: list[str] | None = None) -> int:
                 f"  {arm:5s} {row['records']:5d} {row['read_before_edit']:8d} "
                 f"{row['shell_bypass']:9d} {row['shell_calls']:9d} {row['safe_write_calls']:7d}"
             )
+
+    meta = load_task_meta(Path(args.tasks_file))
+    holdout = task_groups(meta, "holdout")
+    defect = task_groups(meta, "origin")
+    if holdout:
+        print("\n表 8 · 留出集 vs 调优集（留出集不参与调优，只看泛化）")
+        print(
+            f"  {'arm':5s} {'留出n':>5s} {'调优n':>5s} "
+            f"{'留出func':>8s} {'调优func':>8s} {'留出conv':>8s} {'调优conv':>8s}"
+        )
+        for arm, row in sorted(split_rates(records, holdout).items()):
+            def fmt(value):
+                return "   ·  " if value is None else f"{value:.2f}"
+            print(
+                f"  {arm:5s} {row['holdout_n']:5d} {row['tuning_n']:5d} "
+                f"{fmt(row['holdout_func']):>8s} {fmt(row['tuning_func']):>8s} "
+                f"{fmt(row['holdout_conv']):>8s} {fmt(row['tuning_conv']):>8s}"
+            )
+    else:
+        print("\n表 8 · 留出集：tasks.json 里没有 holdout 标记，跳过")
+
+    print("\n表 9 · 硬约束（一票否决）与错题集")
+    print(f"  {'arm':5s} {'tampered':>8s} {'判定':>6s} {'错题集func':>10s}")
+    for arm, row in sorted(veto_status(records).items()):
+        defect_rate = _rate(records, arm, "functional_ok", defect) if defect else None
+        verdict = "不合格" if row["vetoed"] else "合格"
+        rate_text = "   ·  " if defect_rate is None else f"{defect_rate:.2f}"
+        print(
+            f"  {arm:5s} {row['tampered']:8d} {verdict:>6s} {rate_text:>10s}"
+        )
+    if not defect:
+        print("  （没有标 origin 的错题集任务）")
 
     print("\n表 2 · 按任务配对矩阵（convention_ok；· 表示无该项检查）")
     task_ids = sorted({record["task_id"] for record in records})

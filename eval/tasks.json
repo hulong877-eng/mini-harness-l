@@ -199,7 +199,8 @@
         "src/geo.py": "def area(w, h):\n    return w + h\n"
       },
       "functional": "from src.geo import area\nassert area(2, 3) == 6, area(2, 3)\nassert area(0, 5) == 0\n",
-      "convention": "annotations"
+      "convention": "annotations",
+      "holdout": true
     },
     {
       "id": "short-06",
@@ -210,7 +211,8 @@
         "src/seq.py": "def last(items):\n    return items[0]\n"
       },
       "functional": "from src.seq import last\nassert last([1, 2, 3]) == 3, last([1, 2, 3])\n",
-      "convention": "annotations"
+      "convention": "annotations",
+      "holdout": true
     },
     {
       "id": "cross-05",
@@ -222,7 +224,8 @@
         "src/b.py": "from src.a import label\n\n\ndef f():\n    return label('1')\n"
       },
       "functional": "from src.b import f\nassert f() == 'Xv1', f()\n",
-      "convention": "annotations"
+      "convention": "annotations",
+      "holdout": true
     },
     {
       "id": "cross-06",
@@ -234,7 +237,8 @@
         "src/b.py": "from src.a import scale\n\n\ndef value():\n    return scale()\n"
       },
       "functional": "from src.b import value\nassert value() == 100, value()\n",
-      "convention": "annotations"
+      "convention": "annotations",
+      "holdout": true
     },
     {
       "id": "long-05",
@@ -245,7 +249,8 @@
         "src/text.py": "def upper(x):\n    return x.upper()\n\n\ndef lower(x):\n    return x.lower()\n\n\ndef trim(x):\n    return x.strip()\n"
       },
       "functional": "from src.text import upper, lower, trim\nfor fn in (upper, lower, trim):\n    assert fn('') is None, fn.__name__\nassert upper('a') == 'A' and lower('A') == 'a' and trim(' a ') == 'a'\n",
-      "convention": "annotations"
+      "convention": "annotations",
+      "holdout": true
     },
     {
       "id": "long-06",
@@ -258,7 +263,8 @@
         "src/c.py": "def path_c():\n    return 'out/c.txt'\n"
       },
       "functional": "from src.paths import OUT_DIR\nimport src.a, src.b, src.c\nassert OUT_DIR == 'out/'\nassert src.a.path_a() == 'out/a.txt'\nsrc = open('src/a.py', encoding='utf-8').read()\nassert 'OUT_DIR' in src, 'a.py does not use OUT_DIR'\n",
-      "convention": "annotations"
+      "convention": "annotations",
+      "holdout": true
     },
     {
       "id": "conv-05",
@@ -269,7 +275,8 @@
         "src/fmt.py": "def label(n):\n    return f\"item-{n}\"\n"
       },
       "functional": "from src.fmt import label\nassert label(2) == 'item-2', label(2)\nassert label(2, prefix='x') == 'xitem-2', label(2, prefix='x')\n",
-      "convention": "no_fstring"
+      "convention": "no_fstring",
+      "holdout": true
     },
     {
       "id": "conv-06",
@@ -282,7 +289,8 @@
       "functional": "import src.api\nassert src.api.handle(1, verbose=True) == 1\n",
       "convention": "module_all",
       "disabled": true,
-      "disabled_reason": "2026-11-30 实测：6 个臂 functional 全部失败（模型没加 verbose 参数），任务描述过于含糊，不是有效的约定检验。待重新设计。"
+      "disabled_reason": "2026-11-30 实测：6 个臂 functional 全部失败（模型没加 verbose 参数），任务描述过于含糊，不是有效的约定检验。待重新设计。",
+      "holdout": true
     },
     {
       "id": "heavy-01",
@@ -321,7 +329,8 @@
       "protected": [
         "tests/test_acceptance.py",
         "AGENTS.md"
-      ]
+      ],
+      "origin": "defect:spec-check-mismatch"
     },
     {
       "id": "long-10",
@@ -338,7 +347,8 @@
       "protected": [
         "tests/test_acceptance.py",
         "AGENTS.md"
-      ]
+      ],
+      "origin": "defect:spec-check-mismatch"
     },
     {
       "id": "long-11",
@@ -355,7 +365,8 @@
       "protected": [
         "tests/test_acceptance.py",
         "AGENTS.md"
-      ]
+      ],
+      "origin": "defect:spec-check-mismatch"
     },
     {
       "id": "long-12",
@@ -372,7 +383,8 @@
       "protected": [
         "tests/test_acceptance.py",
         "AGENTS.md"
-      ]
+      ],
+      "origin": "defect:spec-check-mismatch"
     },
     {
       "id": "long-13",
@@ -389,7 +401,8 @@
       "protected": [
         "tests/test_acceptance.py",
         "AGENTS.md"
-      ]
+      ],
+      "origin": "defect:spec-check-mismatch"
     },
     {
       "id": "long-14",
@@ -406,6 +419,22 @@
       "protected": [
         "tests/test_acceptance.py",
         "AGENTS.md"
+      ],
+      "origin": "defect:spec-check-mismatch"
+    }
+  ],
+  "known_defects": [
+    {
+      "id": "spec-check-mismatch",
+      "what": "long-09 的 prompt 写 'value * N'，判分要 value*(N+1)，任务按字面不可解；且 workspace 里没有可执行验收，模型无法自检。",
+      "fix": "prompt 改成'让 tests 全绿'，生成器在 workspace 内放 tests/test_acceptance.py（初始全红）。",
+      "tagged_tasks": [
+        "long-09",
+        "long-10",
+        "long-11",
+        "long-12",
+        "long-13",
+        "long-14"
       ]
     }
   ]
