@@ -118,6 +118,9 @@ class ToolSpec:
     parameters: dict[str, Any]
     risk: str  # read | write | danger
     handler: Callable[[dict[str, Any], "ToolContext"], str]
+    # 可选：pydantic 参数模型。提供时，schema 由 model_json_schema() 生成、
+    # 入参在 handler 前校验并做类型收敛；校验失败返回 is_error 给模型。
+    args_model: Any = None
 
 
 @dataclass
@@ -204,17 +207,23 @@ class ToolRegistry:
         return sorted(self._specs)
 
     def schemas(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": spec.name,
-                    "description": spec.description,
-                    "parameters": spec.parameters,
-                },
-            }
-            for spec in self._specs.values()
-        ]
+        out: list[dict[str, Any]] = []
+        for spec in self._specs.values():
+            if spec.args_model is not None:
+                parameters = spec.args_model.model_json_schema()
+            else:
+                parameters = spec.parameters
+            out.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": spec.name,
+                        "description": spec.description,
+                        "parameters": parameters,
+                    },
+                }
+            )
+        return out
 
 
 # --------------------------------------------------------------------------- #
@@ -371,22 +380,34 @@ class ToolPipeline:
             known = ", ".join(self.registry.names()) or "(none)"
             return done(f"unknown tool: {call.name}. available: {known}", True)
 
+        # 参数校验（pydantic）：schema 与校验一体，类型错/缺必填在这里拦，
+        # 转成 is_error 文本回给模型，而不是抛原生异常。
+        arguments = call.arguments
+        if spec.args_model is not None:
+            if not isinstance(arguments, dict):
+                return done("arguments must be a JSON object", True)
+            try:
+                validated = spec.args_model.model_validate(arguments)
+                arguments = validated.model_dump(exclude_unset=True)
+            except Exception as exc:  # noqa: BLE001 —— 任何校验失败都收敛成工具错误
+                return done(f"invalid arguments: {exc}", True)
+
         # 卡 35：plan mode 下只允许只读工具
         plan = self.context.services.plan
-        if plan is not None and plan.active and not plan_allows(spec.name, call.arguments):
+        if plan is not None and plan.active and not plan_allows(spec.name, arguments):
             return done(f"plan mode: {spec.name} 是写操作，先产出计划并用 /ok 批准", True)
 
         # ① 审批 gate（risk + 写操作判据，两者取并集）
-        needs_approval = spec.risk != "read" or tool_is_write(spec.name, call.arguments)
+        needs_approval = spec.risk != "read" or tool_is_write(spec.name, arguments)
         if not needs_approval and spec.name == "read":
-            candidate = str(call.arguments.get("path") or "")
+            candidate = str(arguments.get("path") or "")
             if is_sensitive(candidate):
                 needs_approval = True
         if needs_approval:
             outcome = self.approval.request(
                 tool_name=call.name,
                 call_id=call.call_id,
-                arguments=call.arguments,
+                arguments=arguments,
                 reason=f"risk={spec.risk}",
             )
             if outcome != "allowed-once":
@@ -398,7 +419,7 @@ class ToolPipeline:
         if hooks.get("pre_tool"):
             outcomes = run_hooks(
                 hooks["pre_tool"],
-                {"event": "pre_tool", "tool": call.name, "arguments": call.arguments,
+                {"event": "pre_tool", "tool": call.name, "arguments": arguments,
                  "workspace": str(self.context.workspace)},
                 cwd=self.context.workspace,
             )
@@ -418,18 +439,18 @@ class ToolPipeline:
                     {
                         "call_id": call.call_id,
                         "name": spec.name,
-                        "targets": self._intent_targets(spec.name, call.arguments),
+                        "targets": self._intent_targets(spec.name, arguments),
                     },
                 )
 
         # ② 执行 + 异常收敛
         try:
-            if tool_is_write(spec.name, call.arguments):
+            if tool_is_write(spec.name, arguments):
                 # 卡 43：同一 workspace 的写操作串行，避免两个任务把文件写花
                 with WRITE_LOCK:
-                    raw = spec.handler(call.arguments, self.context)
+                    raw = spec.handler(arguments, self.context)
             else:
-                raw = spec.handler(call.arguments, self.context)
+                raw = spec.handler(arguments, self.context)
             is_error = False
             if spec.name in {"bash", "bash_bg"}:
                 stale = self._invalidate_stale_receipts()

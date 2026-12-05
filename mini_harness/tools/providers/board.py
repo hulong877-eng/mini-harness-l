@@ -1,10 +1,28 @@
-"""卡 34：board 工具（一个工具 + action 枚举，不再一动作一工具）。"""
+"""卡 34：board 工具（一个工具 + action 枚举，不再一动作一工具）。
+
+参数模型用 pydantic（卡 45-args）：schema 与校验一体，`model_json_schema()`
+直接生成工具 schema，`_execute_one` 里先校验再执行。
+"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
 
 from ..core import ToolContext, ToolError, ToolSpec
+
+
+class BoardArgs(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    action: Literal["create", "list", "claim", "done", "update"]
+    task_id: str | None = None
+    title: str | None = None
+    depends_on: list[str] | None = None
+    result: str | None = None
+    status: Literal["pending", "doing", "done", "blocked"] | None = None
+    notes: str | None = None
 
 
 def _store(ctx: ToolContext):
@@ -67,23 +85,9 @@ def register(registry, shell_name: str) -> None:
                 "dependencies; claim requires all deps done. Non-list actions write "
                 "task files and therefore require approval."
             ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["create", "list", "claim", "done", "update"],
-                    },
-                    "task_id": {"type": "string"},
-                    "title": {"type": "string"},
-                    "depends_on": {"type": "array", "items": {"type": "string"}},
-                    "result": {"type": "string"},
-                    "status": {"type": "string", "enum": ["pending", "doing", "done", "blocked"]},
-                    "notes": {"type": "string"},
-                },
-                "required": ["action"],
-            },
+            parameters={"type": "object"},
             risk="read",
             handler=_board,
+            args_model=BoardArgs,
         )
     )

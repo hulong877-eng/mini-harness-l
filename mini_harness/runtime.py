@@ -66,6 +66,9 @@ class Config:
     tool_timeout_s: float = 120.0
     max_retries: int = 2
     retry_backoff_s: tuple[float, ...] = (1.0, 3.0)
+    # 对称抖动比例（0~1）：每次退避乘 1±ratio 的均匀随机数，避免重试风暴。
+    # 参照 DSH retry-policy 的 jitterRatio=0.1。
+    retry_jitter: float = 0.1
 
     # 压缩阈值参数：threshold = min(W*0.8, W - O - B)
     context_window: int = 128_000

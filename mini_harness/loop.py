@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import random
 import threading
 import time
 from dataclasses import dataclass
@@ -468,7 +469,13 @@ class AgentLoop:
                     break
                 backoff = self.config.retry_backoff_s
                 delay = backoff[min(attempt, len(backoff) - 1)] if backoff else 0.0
-                print(f"[loop] retry {attempt + 1} after {delay}s: {exc}")
+                if delay > 0 and self.config.retry_jitter > 0:
+                    # 对称抖动：delay * uniform(1-jitter, 1+jitter)
+                    delay *= (
+                        1 - self.config.retry_jitter
+                        + 2 * self.config.retry_jitter * random.random()
+                    )
+                print(f"[loop] retry {attempt + 1} after {delay:.1f}s: {exc}")
                 time.sleep(delay)
         # P1-7：原样抛出，保留 status 与异常链，日志里 401 和 500 才不会长得一样。
         raise last_error if last_error else LLMError("unknown llm failure")
