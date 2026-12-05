@@ -163,17 +163,31 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
     out_reader = _PipeReader(proc.stdout)
     err_reader = _PipeReader(proc.stderr)
     timed_out = False
-    try:
-        proc.wait(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_tree(proc)
+    cancelled = False
+    cancel = getattr(ctx, "cancel", None)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            proc.wait(timeout=0.1)
+            break
+        except subprocess.TimeoutExpired:
+            if cancel is not None and cancel.is_set():
+                # 用户点了停止：立刻杀掉进程组，不必等工具超时
+                cancelled = True
+                _kill_tree(proc)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _kill_tree(proc)
+                break
 
     # 只给读线程很短的收尾时间：拖下去就是在等一个可能永远不来的 EOF
     out_reader.join(0.3)
     err_reader.join(0.3)
     stdout = _decode_output(out_reader.snapshot())
     stderr = _decode_output(err_reader.snapshot())
+    if cancelled:
+        raise ToolError("cancelled")
     if timed_out:
         partial = (stdout + stderr).strip()
         raise ToolError(

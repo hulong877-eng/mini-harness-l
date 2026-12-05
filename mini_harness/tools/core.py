@@ -125,6 +125,10 @@ class ToolContext:
     workspace: Path
     services: Any = None  # Services；独立管线（测试）里为 None，用 __post_init__ 兜底
 
+    # 取消信号：跑长命令的工具要自己轮询它（P0-2）。
+    # 必须放在所有无默认值字段之后，否则 dataclass 报错。
+    cancel: Any = None
+
     def __post_init__(self) -> None:
         if self.services is None:
             from ..services import Services
@@ -239,6 +243,19 @@ class ToolPipeline:
 
     READ_ONLY_PARALLEL = {"read", "grep", "glob", "ls", "job_output", "job_list"}
 
+    def _cancelled_result(self, call: ToolCall) -> ToolResult:
+        return ToolResult(
+            call_id=call.call_id,
+            name=call.name,
+            content="cancelled",
+            is_error=True,
+            duration_ms=0,
+        )
+
+    def _cancel_set(self) -> bool:
+        cancel = getattr(self.context, "cancel", None)
+        return bool(cancel is not None and cancel.is_set())
+
     def execute_batch(self, calls: list[ToolCall], agent_key: str = "agent") -> list[ToolResult]:
         # 同一步里的只读工具可以并行：它们不改状态，顺序无关。
         # 写类工具保持串行，避免并发写同一文件。
@@ -246,7 +263,13 @@ class ToolPipeline:
             from ..concurrency import map_parallel
 
             raw = map_parallel(
-                lambda call: self._execute_one(call, agent_key), calls, max_workers=4
+                lambda call: (
+                    self._cancelled_result(call)
+                    if self._cancel_set()
+                    else self._execute_one(call, agent_key)
+                ),
+                calls,
+                max_workers=4,
             )
             results = []
             for call, item in zip(calls, raw):
@@ -263,7 +286,13 @@ class ToolPipeline:
                         )
                     )
         else:
-            results = [self._execute_one(call, agent_key) for call in calls]
+            results = []
+            for call in calls:
+                if self._cancel_set():
+                    # 已取消：仍为每个 call 产出 result，否则下一轮消息不成对
+                    results.append(self._cancelled_result(call))
+                    continue
+                results.append(self._execute_one(call, agent_key))
         # 不变量（对应详细设计 M3.3）。用 raise 而不是 assert：
         # `python -O` 会把 assert 全部去掉，关键不变量不能靠它守。
         if len(results) != len(calls):

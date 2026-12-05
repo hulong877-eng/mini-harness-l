@@ -90,6 +90,8 @@ class AgentLoop:
         )
         self._turn_counter = 0
         self._cancel = threading.Event()
+        # 工具层要能感知取消（bash 长命令不必等超时）
+        self.pipeline.context.cancel = self._cancel
         self._doc_logged = any(
             event.type == "user_message" and event.payload.get("source") == "doc"
             for event in self.log.read()

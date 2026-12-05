@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ...atomic import atomic_write_bytes
 from ... import patch as patches
 from ..core import ToolError, ToolContext, ToolSpec, is_sensitive
 from ..paths import SKIP_DIRS, fingerprint, require_fresh_read, safe_path
@@ -61,7 +62,7 @@ def _write(args: dict[str, Any], ctx: ToolContext) -> str:
     require_fresh_read(ctx, path, str(args.get("path") or ""))
     path.parent.mkdir(parents=True, exist_ok=True)
     # 写 bytes：绕开文本模式在 Windows 上把 \n 翻译成 \r\n。
-    path.write_bytes(content.encode("utf-8"))
+    atomic_write_bytes(path, content.encode("utf-8"))
     return f"wrote {len(content.encode('utf-8'))} bytes to {args.get('path')}"
 
 
@@ -114,7 +115,7 @@ def _edit(args: dict[str, Any], ctx: ToolContext) -> str:
     data = output.encode("utf-8")
     if had_bom:
         data = b"\xef\xbb\xbf" + data
-    path.write_bytes(data)
+    atomic_write_bytes(path, data)
     return f"replaced {count if replace_all else 1} occurrence(s) in {args.get('path')}"
 
 
@@ -258,7 +259,7 @@ def _apply_patch(args: dict[str, Any], ctx: ToolContext) -> str:
             if file_patch.hunks and file_patch.hunks[-1].lines:
                 content += "\n"
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content.encode("utf-8"))
+            atomic_write_bytes(path, content.encode("utf-8"))
             applied.append(f"added {relative}")
             continue
 
@@ -270,7 +271,7 @@ def _apply_patch(args: dict[str, Any], ctx: ToolContext) -> str:
             updated, hunks, fuzzy = patches.apply_to_text(original, file_patch)
         except patches.PatchError as exc:
             raise ToolError(f"补丁未应用（该文件未修改）：{exc}") from None
-        path.write_bytes(updated.encode("utf-8"))
+        atomic_write_bytes(path, updated.encode("utf-8"))
         note = "（含模糊匹配）" if fuzzy else ""
         applied.append(f"{relative}: {hunks} hunks{note}")
 
