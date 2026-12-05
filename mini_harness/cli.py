@@ -277,6 +277,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("chat", help="交互模式")
     run_parser = sub.add_parser("run", help="跑一轮就退出")
     run_parser.add_argument("prompt")
+    run_parser.add_argument(
+        "--yes", action="store_true",
+        help="自动批准本轮写操作（没有 TTY 可应答时必需）",
+    )
     note_parser = sub.add_parser("note", help="把一句话写进 AGENTS.md 约定")
     note_parser.add_argument("text")
     sub.add_parser("smoke", help="离线自检（带断言）")
@@ -377,6 +381,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     settings = Settings.load(config.settings_path)
+    # 非交互环境没有人能点"允许"：直接告诉用户，而不是让每次写操作静默取消
+    auto_yes = bool(getattr(args, "yes", False))
+    if args.command == "run" and not auto_yes and not sys.stdin.isatty():
+        print(
+            "提示：当前没有可交互的终端，审批无法应答，写操作会被拒绝。"
+            "改用 `--yes` 自动批准，或使用 `chat` 在终端里交互。",
+            file=sys.stderr,
+        )
     def _emit(piece: str) -> None:
         print(piece, end="", flush=True)
 
@@ -390,6 +402,8 @@ def main(argv: list[str] | None = None) -> int:
             return None
         return answer or None
 
+    from .approval import AutoApprove
+
     agent = build_agent(
         config,
         llm=llm,
@@ -397,7 +411,9 @@ def main(argv: list[str] | None = None) -> int:
         on_text=_emit if config.stream else None,
         asker=_ask,
         answerer=(
-            CLIAnswerer(workspace=workspace, settings=settings) if not offline else None
+            AutoApprove()
+            if auto_yes
+            else (CLIAnswerer(workspace=workspace, settings=settings) if not offline else None)
         ),
     )
 
