@@ -12,13 +12,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
 TASK_ID_RE = re.compile(r"t-[0-9a-f]{8}")
-LOCK_STALE_S = 60.0
+LOCK_STALE_S = 90.0   # 没有心跳这么久才算陈旧
+LOCK_HEARTBEAT_S = 10.0  # 持有者每隔这么久刷新一次锁的 mtime
 
 STATUSES = ("pending", "doing", "done", "blocked")
 
@@ -75,9 +77,18 @@ class Task:
 
 
 class TaskStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        stale_s: float = LOCK_STALE_S,
+        heartbeat_s: float = LOCK_HEARTBEAT_S,
+    ) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        # 可注入：测试用小阈值，不用真等 90 秒
+        self._stale_s = float(stale_s)
+        self._heartbeat_s = float(heartbeat_s)
 
     # ---------- IO ----------
 
@@ -119,7 +130,7 @@ class TaskStore:
                 holder = self._read_lock(lock_path)
                 if holder is not None:
                     pid, stamp = holder
-                    if self._holder_alive(pid) and (time.time() - stamp) < LOCK_STALE_S:
+                    if self._holder_alive(pid) and (time.time() - stamp) < self._stale_s:
                         raise ConflictError(
                             f"conflict: {task_id} is being modified by pid={pid}; re-list"
                         ) from None
@@ -129,15 +140,17 @@ class TaskStore:
                 except OSError:
                     pass
                 continue
-            os.write(fd, f"{os.getpid()} {time.time():.3f}".encode("ascii"))
-            return _LockHandle(fd, lock_path)
+            os.write(fd, f"{os.getpid()}".encode("ascii"))
+            return _LockHandle(fd, lock_path, stale_check_s=self._stale_s)
         raise ConflictError(f"conflict: {task_id} lock is contended; retry later")
 
     @staticmethod
     def _read_lock(lock_path: Path) -> tuple[int, float] | None:
+        """pid 在文件内容里，时间戳用 mtime——心跳只是 os.utime，不需要重写内容。"""
         try:
             raw = lock_path.read_text(encoding="ascii", errors="replace").split()
-            return int(raw[0]), float(raw[1])
+            pid = int(raw[0])
+            return pid, lock_path.stat().st_mtime
         except (OSError, ValueError, IndexError):
             return None
 
@@ -322,14 +335,36 @@ class TaskStore:
 
 
 class _LockHandle:
-    def __init__(self, fd: int, path: Path) -> None:
+    """锁句柄：持锁期间每 heartbeat_s 刷新一次 mtime（心跳）。
+
+    心跳的意义：区分"持有者活着且在干活"和"持有者还活着但卡死了"。
+    没有心跳，90 秒后的锁就无法判断该不该接管；有心跳，卡死会自然变陈旧。
+    """
+
+    def __init__(self, fd: int, path: Path, *, stale_check_s: float = LOCK_STALE_S) -> None:
         self._fd = fd
         self._path = path
+        self._stop = threading.Event()
+        self._interval = max(0.01, stale_check_s / 9.0)
+        self._thread = threading.Thread(target=self._beat, daemon=True)
+        self._thread.start()
+
+    def _beat(self) -> None:
+        while not self._stop.wait(self._interval):
+            try:
+                os.utime(self._path)  # 只刷新 mtime，不重写内容
+            except OSError:
+                return
 
     def __enter__(self):
         return self
 
     def __exit__(self, *args):
+        self._stop.set()
+        try:
+            self._thread.join(timeout=1.0)
+        except RuntimeError:
+            pass
         os.close(self._fd)
         try:
             os.unlink(self._path)

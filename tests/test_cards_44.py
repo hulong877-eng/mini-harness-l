@@ -68,9 +68,21 @@ class TtlTests(unittest.TestCase):
         self.store = DocStore(workspace=self.dir, home_notes=self.dir / "none.md")
 
     def test_expired_note_moves_to_archive(self):
+        """不靠 sleep：直接把 updated 改旧，判定必须确定。"""
         self.store.upsert_note("短命约定", ttl="1s")
-        self.assertIn("短命约定", self.store.load())
-        time.sleep(2.1)
+        self.assertIn("短命约定", self.store.load(), "刚写的必须在 active")
+
+        # 把 updated= 改成一小时前，模拟"这条早该过期了"
+        doc = self.dir / "AGENTS.md"
+        raw = doc.read_text(encoding="utf-8")
+        from datetime import datetime, timedelta
+
+        old_stamp = (datetime.now() - timedelta(hours=1)).isoformat(timespec="seconds")
+        import re
+
+        patched = re.sub(r"updated=[0-9T:\-]+", f"updated={old_stamp}", raw, count=1)
+        doc.write_text(patched, encoding="utf-8")
+
         text = self.store.load()
         self.assertNotIn("短命约定", text, "过期的不该还在 active")
         self.assertIn("短命约定", self.store.archive_doc.read_text(encoding="utf-8"))
