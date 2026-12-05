@@ -145,6 +145,18 @@ L  : functional 23/27   convention  3/27   prompt 52.6k/轮
 n=27、单次运行、两臂，只作方向结论，不做显著性检验；这批负载下压缩未触发。
 详见 `docs/notes/implemented/architecture/2026-12-05-results-v2.md`。
 
+跑一次干净矩阵（`--out` 是**结果根目录**，不是文件）：
+
+```sh
+export MINI_API_KEY=... MINI_MODEL=deepseek-chat
+export MINI_EVAL_WINDOW=24000 MINI_EVAL_HEADROOM=4000 MINI_EVAL_MAX_STEPS=80
+python -m eval.runner --arms L DpC --reps 1 --out eval/results/clean-YYYY-MM-DD
+python -m eval.report --results eval/results/clean-YYYY-MM-DD
+```
+
+报告输出九张表：按臂 / 留出集 vs 调优 / 一票否决与错题集 / pass@k 与 pass^k /
+过程评测 / 配对矩阵 / 差分 / 缓存成本 / 工具耗时。
+
 ---
 
 ## 明确不做

@@ -171,6 +171,49 @@ def check_scorer_cannot_be_hijacked() -> tuple[str, str]:
     return PASS, "工作区放 ast.py 后判分仍为 False"
 
 
+def check_reference_solves() -> tuple[str, str]:
+    """门禁 [5]：每个有参考解的任务，应用参考解后两项检查都必须通过。
+
+    t=0 门禁只证明"不改就失败"；这条证明"按 prompt 做就能通过"，
+    能抓出规格缺失 / prompt 与判分矛盾这类不可解任务。
+    """
+    from .references import REFERENCES
+
+    if not REFERENCES:
+        return SKIP, "没有登记参考解"
+    tasks = {task["id"]: task for task in load_tasks(DEFAULT_TASKS)}
+    for task_id, reference in REFERENCES.items():
+        task = tasks.get(task_id)
+        if task is None:
+            return FAIL, f"参考解指向不存在的任务 {task_id}"
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            materialize(workspace, setup_of(task))
+            for relative, content in (reference.get("create") or {}).items():
+                target = workspace / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            for old, new in reference.get("replace") or []:
+                for candidate in (workspace / "src").glob("*.py"):
+                    text = candidate.read_text(encoding="utf-8")
+                    if old in text:
+                        candidate.write_text(text.replace(old, new, 1), encoding="utf-8")
+                        break
+                else:
+                    return FAIL, f"{task_id}: 参考解的替换目标没找到"
+            functional, functional_detail = run_check(
+                workspace, checks.resolve(task.get("functional"))
+            )
+            convention, convention_detail = run_check(
+                workspace, checks.resolve(task.get("convention"))
+            )
+        if functional is not True:
+            return FAIL, f"{task_id}: 参考解未通过 functional（{functional_detail[:120]}）"
+        if convention is False:
+            return FAIL, f"{task_id}: 参考解未通过 convention（{convention_detail[:120]}）"
+    return PASS, f"{len(REFERENCES)} 个参考解都能通过对应任务的两项检查"
+
+
 def check_convention_is_read() -> tuple[str, str]:
     if not Config.from_env(Path(".")).api_key:
         return SKIP, "没有 MINI_API_KEY，无法验证真实模型是否读到约定"
@@ -224,6 +267,9 @@ def main(argv: list[str] | None = None) -> int:
 
     state, detail = check_scorer_cannot_be_hijacked()
     results.append(("[4] 评分器防劫持", state, detail))
+
+    state, detail = check_reference_solves()
+    results.append(("[5] 参考解可解", state, detail))
 
     for name, state, detail in results:
         print(f"  [{state}] {name}：{detail}")
