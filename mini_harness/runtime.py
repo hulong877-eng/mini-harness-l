@@ -83,6 +83,9 @@ class Config:
     # 卡 46-retain：压缩时按 token 预算原样保留最近的尾巴（对齐 DSH 的 retainRatio=0.16）。
     # 0 = 不保留（老行为）；阈值很小时它保证"上一轮对话"不会被摘要掉。
     compaction_retain_ratio: float = 0.16
+    # 卡 47：委派深度。0 = 顶层；子 agent 用父深度 + 1，且只拿只读工具。
+    subagent_depth: int = 0
+    subagent_max_depth: int = 1
 
     doc_max_bytes: int = 16_000
     # R1：默认关闭 HOME 笔记，评测与 CLI 都不会把本机私人文件带进 prompt

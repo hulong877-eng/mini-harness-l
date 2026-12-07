@@ -1,4 +1,4 @@
-﻿"""卡 20：subagent。
+"""卡 20：subagent。
 
 子 agent 是一个**全新的**循环：自己的日志、自己的工作区视图、自己的步数预算。
 它不继承父会话的历史，也不把日志合并回父日志——父进程只拿到一段最终文本。
@@ -63,12 +63,28 @@ def run_subagent(
     from .approval import AutoApprove
 
     sub_id = f"{int(time.time())}-{next(_counter)}"
+    # 卡 47：深度预算。子 agent 只拿只读工具，本身已无法再委派；
+    # 这里再显式挡一次，防止有人改工具集后把递归放回来（DSH depth.ts 的等价物）。
+    depth = int(getattr(config, "subagent_depth", 0)) + 1
+    max_depth = int(getattr(config, "subagent_max_depth", 1))
+    if depth > max_depth:
+        return SubagentResult(
+            id=sub_id,
+            text="",
+            steps=0,
+            reason="error",
+            prompt_tokens=0,
+            completion_tokens=0,
+            truncated=False,
+            error=f"delegation depth {depth} exceeds max_depth {max_depth}",
+        )
     state = Path(base_dir) / "subagents" / sub_id
     # arm="L" = 不注入约定文件：子 agent 不背父会话的上下文
     child_config = dataclasses.replace(
         config,
         max_steps=max_steps,
         arm="L",
+        subagent_depth=depth,
         disabled_prompt_sections=("skills", "workspace_rules"),
     )
 

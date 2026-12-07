@@ -12,6 +12,7 @@ from __future__ import annotations
 from .core import (
     DEFAULT_BUDGETS,
     SENSITIVE_PATTERNS,
+    SUBAGENT_TOOLS,
     ToolCall,
     ToolContext,
     ToolError,
@@ -57,6 +58,7 @@ __all__ = [
     "TODO_STATUSES",
     "spill_text",
     "default_registry",
+    "SUBAGENT_TOOLS",
 ]
 
 

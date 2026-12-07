@@ -22,6 +22,9 @@ from ..shell import Shell
 SPILL_TOKEN_BUDGET = 8_000   # 卡 37：按 token 预算决定是否落盘，不再看字符数
 SPILL_HEAD = 2_000
 SPILL_TAIL = 2_000
+# 卡 47：子 agent 只拿只读工具（对齐 deck 说明与 DSH depth 思路）。
+# 没有 task/team，因此子 agent 无法再派孙 agent —— 深度天然是 1。
+SUBAGENT_TOOLS: tuple[str, ...] = ("read", "grep", "glob", "ls")
 
 
 def spill_text(text: str, call_id: str, ctx: ToolContext) -> str:
@@ -206,6 +209,11 @@ class ToolRegistry:
 
     def names(self) -> list[str]:
         return sorted(self._specs)
+
+    def restrict(self, names: tuple[str, ...]) -> None:
+        """只保留给定工具。子 agent 用：只读委派，同时天然禁止再递归委派。"""
+        keep = set(names)
+        self._specs = {name: spec for name, spec in self._specs.items() if name in keep}
 
     def schemas(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

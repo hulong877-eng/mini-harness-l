@@ -1,4 +1,4 @@
-﻿"""M2：主循环。turn/step 状态机 + 上下文组装 + 工具批次调度。
+"""M2：主循环。turn/step 状态机 + 上下文组装 + 工具批次调度。
 
 评审修正（v2）：
 - B1  compactions / prunes / tokens_saved 现在真的会计数（收集整轮，不再只看当前 step）
@@ -32,7 +32,7 @@ from .context import MentionTooLarge, render_attachments, resolve_mentions, writ
 from .memory import MemoryManager
 from .prompt import IDENTITY, SystemPrompt
 from .runtime import Config, LLM, LLMError, Tracer
-from .tools import ToolPipeline, ToolRegistry, render_todos
+from .tools import SUBAGENT_TOOLS, ToolPipeline, ToolRegistry, render_todos
 
 DOC_SOURCE_MARKER = "约定文件来源"
 
@@ -77,6 +77,10 @@ class AgentLoop:
         self.log = services.log
         self.llm = services.model
         self.registry = services.registry
+        # 卡 47：子 agent 只拿只读工具（read/grep/glob/ls）——工具描述承诺什么，
+        # 代码就只给什么；没有 task/team，递归委派天然不可能发生。
+        if int(getattr(self.config, "subagent_depth", 0)) > 0:
+            self.registry.restrict(SUBAGENT_TOOLS)
         self.pipeline = services.pipeline
         self.approval = services.approval
         self.memory = services.memory
@@ -230,7 +234,8 @@ class AgentLoop:
                 )
             # 累计 token 预算：重复守卫按"工具+参数"去重，抓不到"参数每次都不同的
             # 长命令循环"（实测一次 80 步 bash 烧了 1500 万 token）。这里给硬上限。
-            spent = main_prompt_tokens + main_completion_tokens
+            # 卡 47：子 agent 的 token 也算进来——否则 team 跑 8 个，账单在预算外。
+            spent = main_prompt_tokens + main_completion_tokens + self._subagent_tokens()
             if self.config.max_turn_tokens > 0 and spent >= self.config.max_turn_tokens:
                 self.log.append(
                     "notice",
@@ -654,6 +659,15 @@ class AgentLoop:
         if self.services.jobs is None:
             return 0
         return self.services.jobs.close(verify_workspace=verify_workspace)
+
+    def _subagent_tokens(self) -> int:
+        """本轮已花的子 agent token（卡 47：计入父轮预算）。"""
+        total = 0
+        for item in getattr(self.services, "subagents_run", []) or []:
+            total += int(item.get("prompt_tokens", 0)) + int(
+                item.get("completion_tokens", 0)
+            )
+        return total
 
     def cancel(self) -> None:
         """请求取消：subprocess 类工具执行中即可生效（读循环轮询，通常 < 1s）；
