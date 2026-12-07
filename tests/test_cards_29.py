@@ -1,4 +1,4 @@
-﻿"""卡 29（每轮变更摘要）的测试。"""
+"""卡 29（每轮变更摘要）的测试。"""
 
 from __future__ import annotations
 

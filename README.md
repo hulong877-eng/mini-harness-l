@@ -1,7 +1,7 @@
 # mini-harness
 
 [![CI](https://github.com/hulong877-eng/mini-harness-l/actions/workflows/ci.yml/badge.svg)](https://github.com/hulong877-eng/mini-harness-l/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/tests-446%20passing-brightgreen)](tests/)
+[![tests](https://img.shields.io/badge/tests-459%20passing-brightgreen)](tests/)
 [![python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)](pyproject.toml)
 
 单机本地运行的 Agent 内核。不是平台、不是产品——是模型和工具之间那一层：
@@ -28,7 +28,7 @@ git clone https://github.com/hulong877-eng/mini-harness-l && cd mini-harness-l
 # 1. 离线自检：一次性临时工作区，6 项断言，不联网不花钱
 python -m mini_harness smoke
 
-# 2. 全量测试（446 个用例，约 80s）
+# 2. 全量测试（459 个用例，约 80s）
 python -m unittest discover -s tests -t .
 
 # 3. 离线门禁：压缩触发 / 任务判别力 / 评分器防劫持

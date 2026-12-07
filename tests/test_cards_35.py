@@ -1,4 +1,4 @@
-﻿"""卡 35（plan mode）的测试。"""
+"""卡 35（plan mode）的测试。"""
 
 from __future__ import annotations
 
