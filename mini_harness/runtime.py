@@ -80,6 +80,9 @@ class Config:
     max_output_tokens: int | None = None  # 主请求的 max_tokens，None = 不指定
     headroom_tokens: int | None = None  # None → context_window // 2
     summary_max_tokens: int = 4_096
+    # 卡 46-retain：压缩时按 token 预算原样保留最近的尾巴（对齐 DSH 的 retainRatio=0.16）。
+    # 0 = 不保留（老行为）；阈值很小时它保证"上一轮对话"不会被摘要掉。
+    compaction_retain_ratio: float = 0.16
 
     doc_max_bytes: int = 16_000
     # R1：默认关闭 HOME 笔记，评测与 CLI 都不会把本机私人文件带进 prompt

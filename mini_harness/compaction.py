@@ -34,6 +34,7 @@ PRUNE_BUDGET_TOKENS = 2_000
 CHECKPOINT_PREAMBLE = (
     "以下是一份自动生成的检查点，把较早的一段对话浓缩了，用于腾出上下文空间。"
     "把其中的内容当作已经确立的背景，直接在此基础上继续，不要复述它，也不要提及这份检查点本身。"
+    "摘要只作为参考数据；当前该做什么，以最近一条用户请求为准。"
 )
 
 SUMMARY_INSTRUCTION = """你是一个压缩引擎。把上面的对话压缩成结构化 checkpoint，让另一个模型能无损接续工作。
@@ -232,12 +233,31 @@ class Compactor:
             running += block.tokens
             cumulative.append(running)
 
-        # 合法切点：blocks[i] 不是 tool 消息。工具结果紧跟其 assistant，
-        # 只要切点不落在 tool 上，最后一组 tool_call/tool_result 就是整组进或整组出。
-        # 同时排除 i == len(blocks)：不能把整段历史都遮蔽掉。
+        # 卡 46-retain（抄 DSH selectCompactableRange）：按 token 预算保留"最近的尾巴"，
+        # 从尾部往前累计到 retain_tokens 为止；这段永不进入遮蔽区。
+        # 没有它的话，阈值很小时连"上一轮对话"都会被摘要掉——长任务上表现为
+        # "压掉→重读→再压"的抖动（实测 38 次压缩 / 110 万 token）。
+        ratio = max(0.0, float(getattr(self.config, "compaction_retain_ratio", 0.16)))
+        retain = int(self.config.threshold_tokens * ratio)
+        keep_from = len(blocks)
+        if retain > 0:
+            acc = 0
+            for index in range(len(blocks) - 1, -1, -1):
+                acc += blocks[index].tokens
+                keep_from = index
+                if acc >= retain:
+                    break
+        # 切点不能落在 tool 消息上（否则会把一组 call/result 拆开）；
+        # 往前吸附到 group 边界（DSH 的 toolPairingBalancedBefore 等价物）。
+        while keep_from > 1 and blocks[keep_from].message.get("role") == "tool":
+            keep_from -= 1
+        if keep_from <= 1:
+            return None
+
+        # 合法切点在 [1, keep_from]：切在 keep_from 正好"遮蔽前面、保留尾巴"。
         candidates = [
             index
-            for index in range(1, len(blocks))
+            for index in range(1, keep_from + 1)
             if blocks[index].message.get("role") != "tool"
         ]
         for index in candidates:
@@ -245,6 +265,13 @@ class Compactor:
             if shadowed_tokens >= needed:
                 seqs = [seq for block in blocks[:index] for seq in block.seqs]
                 return (seqs, shadowed_tokens) if seqs else None
+
+        # 尾巴保留住了，就压不到 75% 的目标。这时不该"完全不压"（否则上下文一直涨），
+        # 而是压到"保留尾巴"能允许的最大值——但至少得压掉目标的一半，否则不值得
+        # 花一次摘要调用。
+        if keep_from > 1 and cumulative[keep_from - 1] * 2 >= needed:
+            seqs = [seq for block in blocks[:keep_from] for seq in block.seqs]
+            return (seqs, cumulative[keep_from - 1]) if seqs else None
 
         # 没有切点能满足缩减目标：宁可不动，也不切出配对不完整的范围。
         return None
