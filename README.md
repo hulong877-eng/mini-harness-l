@@ -1,7 +1,7 @@
 # mini-harness
 
 [![CI](https://github.com/hulong877-eng/mini-harness-l/actions/workflows/ci.yml/badge.svg)](https://github.com/hulong877-eng/mini-harness-l/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/tests-459%20passing-brightgreen)](tests/)
+[![tests](https://img.shields.io/badge/tests-463%20passing-brightgreen)](tests/)
 [![python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)](pyproject.toml)
 
 单机本地运行的 Agent 内核。不是平台、不是产品——是模型和工具之间那一层：
@@ -28,7 +28,7 @@ git clone https://github.com/hulong877-eng/mini-harness-l && cd mini-harness-l
 # 1. 离线自检：一次性临时工作区，6 项断言，不联网不花钱
 python -m mini_harness smoke
 
-# 2. 全量测试（459 个用例，约 80s）
+# 2. 全量测试（463 个用例，约 90s）
 python -m unittest discover -s tests -t .
 
 # 3. 离线门禁：压缩触发 / 任务判别力 / 评分器防劫持
@@ -88,7 +88,7 @@ python -m mini_harness archive --all-finished  # gzip 到 .mini-harness/archive/
 ┌─ 6 可观测与评测 ────────────────────────────────────────────────────────────┐
 │ trace（每步耗时 / token 分区 / 审批 / 压缩）· session_index（FTS5）       │
 │ cli（run / chat / trace / list / export / goal / web / archive / repair） │
-│ webui（本地单机界面）· eval（32 任务 × 6 臂）                             │
+│ webui（本地单机界面）· eval（33 任务 × 2 臂）                             │
 ├─ 5 执行与安全 ──────────────────────────────────────────────────────────────┤
 │ shell 探测 · boundary 三档 · approval 四元组 · settings                   │
 │ hooks 四时机 · jobs 进程组 · web（DeepSeek API）· mcp client              │
@@ -132,18 +132,20 @@ python -m mini_harness archive --all-finished  # gzip 到 .mini-harness/archive/
 | 并发 | `TaskRunner`：优先级队列 + 每任务独立 state + 写锁串行 + 可取消 |
 | 记忆管理 | 去重（归一化 sha1）/ TTL / pinned / 超限搬家到 archive / recall |
 | 可观测 | 每步工具耗时/token 分区/cache/ttft；每轮变更摘要；报告按工具聚合 |
-| 评测 | 32 任务 × 6 臂；双布尔判分；防劫持；标定门禁 |
+| 评测 | 33 任务 × 2 臂；双布尔判分；防劫持；标定门禁 |
 
-一次真实评测（27 任务 × 2 臂，每格 1 次，`tasks_sha256` 单一、无 mock）：
+最近一次干净矩阵（33 任务 × 2 臂 × 2 次 = 132 次，`deepseek-chat`，窗口 24k）：
 
 ```
-DpC: functional 23/27   convention 21/27   prompt 72.6k/轮
-L  : functional 23/27   convention  3/27   prompt 52.6k/轮
+                  func     conv    pass@2   pass^2   每轮 token（中位）
+DpC（有约定）     64/66    54/66   1.000    0.939    27.9k
+L  （无约定）     64/66    11/66   1.000    0.939    22.8k
 ```
 
-约定文件提升的是**合规**（3→21），不是解题（23=23），代价是每轮 +20k token。
-n=27、单次运行、两臂，只作方向结论，不做显著性检验；这批负载下压缩未触发。
-详见 `docs/notes/implemented/architecture/2026-12-05-results-v2.md`。
+- 约定文件把规范遵守从 **11/66 提升到 54/66**，留出集上仍成立（0.86 vs 0.00）。
+- functional 两臂**饱和**（模型强、任务偏简单）——这批测的是**分层与稳定性**，不是能力上限。
+- 服务端前缀缓存命中 92–96%（改前 0.9%）；压缩 0 次（剪枝 6 次已够）。
+- 原始数据在 `eval/results/reps2-2026-12-06/`，报告 `python -m eval.report --results <dir>`。
 
 跑一次干净矩阵（`--out` 是**结果根目录**，不是文件）：
 
@@ -161,12 +163,13 @@ python -m eval.report --results eval/results/clean-YYYY-MM-DD
 
 ## 明确不做
 
-- **沙箱**：没有进程隔离。只有审批 + 路径约束 + 命令黑名单 + 环境变量清理。
-  bash 仍可越界，风险由审批承担。**这不是沙箱，别当沙箱用。**
+- **进程级沙箱**：第一层已做（write/edit 锁 workspace、bash 锁 cwd + 超时 + 清 env + 可选断网
+  `sandbox_network`，Linux `unshare -n`）。但 bash 仍可越界写文件；真正的写隔离/容器未做，**别当沙箱用**。
 - **跨会话记忆 / RAG**：记忆是"日志 + 压缩 + 注入"，不是相似度检索。
 - **多租户 / 远程 / 多端客户端 / cron**：单人本地内核不追这些。
   唯一的"客户端"是 `mini_harness web` 提供的本地单机界面（绑 127.0.0.1，无鉴权，仅供本机使用）。
 - **telemetry**：有单轮 trace，没有跨会话聚合。
+- **层级摘要 / 增量投影**：链式压缩已保证投影有界；每轮 append 后全量重放一次（`derive_blocks` 带 per-turn 缓存），千轮会变慢。
 
 ---
 
@@ -192,9 +195,9 @@ mini_harness/
   memory.py prompt.py compaction.py changes.py skills.py   记忆与上下文（第 4 层）
   shell.py boundary.py approval.py settings.py hooks.py jobs.py web.py mcp.py   执行与安全（第 5 层）
   runtime.py session_index.py cli.py task_runner.py webui.py   可观测与入口 / 并发 / 本地界面（第 6 层）
-eval/      32 任务 · 判分 · 矩阵执行 · 报告 · 门禁
-tests/     446 用例 + repro/（可独立跑的复现脚本）
-docs/      notes（29 篇决策笔记）· archive（已过时的旧设计）
+eval/      33 任务 · 判分 · 矩阵执行 · 报告 · 门禁
+tests/     463 用例 + repro/（可独立跑的复现脚本）
+docs/      notes（决策笔记，implemented/proposed/rejected）· archive（已过时的旧设计）
 ```
 
 ---
@@ -244,18 +247,4 @@ v1.0         P0-P2 拷打清单全部完成
 - [一次真实评测](docs/notes/implemented/architecture/2026-12-05-results-v2.md)：27 任务 × 2 臂的原始表与局限
 - [复现脚本](tests/repro/)：每条对外声明的独立证据（不用 unittest 也能跑）
 - [归档](docs/archive/)：4 份旧设计文档，已标注"已过时"
-
----
-
-## 已知边界（主动交代，不是遗漏）
-
-| 没做 | 为什么 |
-|---|---|
-| 沙箱（进程级写隔离）/ 多租户 | 第一层已做：write/edit 锁 workspace、bash 锁 cwd + 超时 + 清 env + 可选断网（`sandbox_network`，Linux unshare）；真正的写隔离/容器未做 |
-| 跨会话长期记忆 | 单项目场景收益低；现有的是"会话内上下文压缩 + 项目级约定文件" |
-| 层级摘要（摘要的摘要） | 链式压缩已保证投影有界；层级摘要是优化项，非必需 |
-| 增量投影 | 每轮 append 后全量重放一次（`derive_blocks` 带 per-turn 缓存），千轮会变慢 |
-| 评测上限 | functional 两臂 100%（模型强、任务偏简单）；评测评的是分层与稳定性，不是能力上限 |
-
-这些是**主动取舍**：单机、单用户、教学/内核定位下，复杂度不划算。需要时再上。
 
