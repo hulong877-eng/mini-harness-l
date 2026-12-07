@@ -164,6 +164,9 @@ class Config:
                 if "MINI_MAX_OUTPUT_TOKENS" in os.environ
                 else None
             ),
+            sandbox_network=(
+                os.environ.get("MINI_SANDBOX_NETWORK", "") in {"1", "true", "yes"}
+            ),
         )
 
 
