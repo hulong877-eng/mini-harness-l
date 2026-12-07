@@ -89,6 +89,7 @@ class TaskStore:
         # 可注入：测试用小阈值，不用真等 90 秒
         self._stale_s = float(stale_s)
         self._heartbeat_s = float(heartbeat_s)
+        self.journal_path = self.root / "journal.jsonl"
 
     # ---------- IO ----------
 
@@ -114,6 +115,47 @@ class TaskStore:
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(task.as_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)  # 原子替换
+
+    def _append_event(self, event: str, task: Task, actor: str | None = None) -> None:
+        """卡 48：任务变更的只追加日志（对齐 DSH agent-team 的 journal）。
+
+        任务文件是"当前状态"，journal 是"怎么变成这个状态"——
+        出问题能回放，不用靠任务文件反推。
+        """
+        record = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "event": event,
+            "task_id": task.id,
+            "status": task.status,
+            "version": task.version,
+            "depends_on": list(task.depends_on),
+            "owner": task.owner,
+            "actor": actor,
+        }
+        try:
+            with self.journal_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            # 日志写不进去不该让任务操作失败
+            pass
+
+    def journal(self, limit: int = 20) -> list[dict]:
+        """最近 limit 条任务变更（新的在后）。"""
+        if not self.journal_path.is_file():
+            return []
+        rows: list[dict] = []
+        try:
+            for line in self.journal_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        except OSError:
+            return []
+        return rows[-max(1, int(limit)):]
 
     def _lock(self, task_id: str):
         """每任务一个 .lock 文件，跨进程互斥；持有者死了或过期可接管。
@@ -222,6 +264,7 @@ class TaskStore:
         if self._detect_cycle(graph):
             raise TaskError(f"dependencies would form a cycle involving {task.id}")
         self._atomic_write(task)
+        self._append_event("created", task)
         return task
 
     def list(self) -> list[Task]:
@@ -256,6 +299,7 @@ class TaskStore:
             task.owner = owner
             task.version += 1
             self._atomic_write(task)
+            self._append_event("claimed", task, actor=owner)
             return task
 
     def done(self, task_id: str, result: str = "") -> Task:
@@ -270,6 +314,7 @@ class TaskStore:
             task.owner = None
             task.version += 1
             self._atomic_write(task)
+            self._append_event("done", task)
             return task
 
     def update(self, task_id: str, *, title: str | None = None, status: str | None = None,
@@ -298,6 +343,7 @@ class TaskStore:
                 task.depends_on = deps
             task.version += 1
             self._atomic_write(task)
+            self._append_event("updated", task)
             return task
 
     # ---------- 卡 39 留接口 ----------

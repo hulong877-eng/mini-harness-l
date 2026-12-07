@@ -16,7 +16,7 @@ from ..core import ToolContext, ToolError, ToolSpec
 class BoardArgs(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    action: Literal["create", "list", "claim", "done", "update"]
+    action: Literal["create", "list", "claim", "done", "update", "log"]
     task_id: str | None = None
     title: str | None = None
     depends_on: list[str] | None = None
@@ -48,9 +48,27 @@ def _board(args: dict[str, Any], ctx: ToolContext) -> str:
             tasks = store.list()
             if not tasks:
                 return "no tasks"
-            lines = [f"{task.id} [{task.status}] {task.title}" for task in tasks]
+            done_ids = {task.id for task in tasks if task.status == "done"}
+            lines = []
+            for task in tasks:
+                deps = ""
+                if task.depends_on:
+                    marks = [f"{dep}{'✓' if dep in done_ids else '…'}" for dep in task.depends_on]
+                    deps = f"  deps: {', '.join(marks)}"
+                owner = f"  owner: {task.owner}" if task.owner else ""
+                lines.append(f"{task.id} [{task.status}] {task.title}{deps}{owner}")
             done, total, blocked = store.progress()
             return f"{done}/{total} done, {blocked} blocked:\n" + "\n".join(lines)
+        if action == "log":
+            rows = store.journal(limit=int(args.get("limit") or 20))
+            if not rows:
+                return "no board events yet"
+            return "\n".join(
+                f"{row.get('ts')} {row.get('event')} {row.get('task_id')} "
+                f"[{row.get('status')}] v{row.get('version')}"
+                + (f" deps={row.get('depends_on')}" if row.get("depends_on") else "")
+                for row in rows
+            )
         if action == "claim":
             task = store.claim(task_id or "", owner="agent")
             return f"claimed {task.id}: {task.title}"
@@ -66,7 +84,7 @@ def _board(args: dict[str, Any], ctx: ToolContext) -> str:
                 notes=args.get("notes"),
             )
             return f"updated {task.id}: status={task.status}"
-        raise ToolError("action must be one of create/list/claim/done/update")
+        raise ToolError("action must be one of create/list/claim/done/update/log")
     except Exception as exc:  # noqa: BLE001 —— TaskError/ConflictError 转成工具错误
         from ...tasks import TaskError
 
@@ -81,8 +99,9 @@ def register(registry, shell_name: str) -> None:
             name="board",
             description=(
                 "Persistent task board for long multi-step work (unlike todo, which "
-                "is per-turn). action: create/list/claim/done/update. Tasks can have "
-                "dependencies; claim requires all deps done. Non-list actions write "
+                "is per-turn). action: create/list/claim/done/update/log. Tasks can have "
+                "dependencies; claim requires all deps done; every mutation is appended to "
+                "journal.jsonl and log returns the recent ones. Non-list actions write "
                 "task files and therefore require approval."
             ),
             risk="read",
