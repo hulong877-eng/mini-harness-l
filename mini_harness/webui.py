@@ -28,7 +28,7 @@ from .runtime import OpenAICompatLLM
 def config_path() -> Path:
     override = os.environ.get("MINI_WEBUI_CONFIG")
     return Path(override) if override else (Path.home() / ".mini-harness" / "webui.json")
-DEFAULT_WORKSPACE = Path(r"F:\miniagent\workspace")
+DEFAULT_WORKSPACE = Path.cwd()
 
 
 def load_ui_config() -> dict:
