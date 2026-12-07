@@ -86,6 +86,8 @@ class Config:
     # 卡 47：委派深度。0 = 顶层；子 agent 用父深度 + 1，且只拿只读工具。
     subagent_depth: int = 0
     subagent_max_depth: int = 1
+    # 卡 50：bash 网络隔离（第一层沙箱）。Linux 用 unshare -n；其他平台显式报错。
+    sandbox_network: bool = False
 
     doc_max_bytes: int = 16_000
     # R1：默认关闭 HOME 笔记，评测与 CLI 都不会把本机私人文件带进 prompt

@@ -14,6 +14,24 @@ from .. import args as a
 from ..core import ToolError, ToolContext, ToolSpec
 from ...shell import shell_hint
 
+
+def _sandbox_argv(shell_argv: list[str]) -> list[str]:
+    """网络隔离：Linux 用 `unshare -n` 起一个无网络的命名空间。
+
+    不支持/失败时**明确报错**，绝不静默放行——否则"沙箱"就成了谎言。
+    """
+    if os.name != "posix":
+        raise ToolError("sandbox_network is only supported on Linux (unshare -n)")
+    probe = subprocess.run(
+        ["unshare", "-n", "true"], capture_output=True, timeout=10
+    )
+    if probe.returncode != 0:
+        raise ToolError(
+            "sandbox_network requires 'unshare -n' (user namespaces enabled): "
+            + probe.stderr.decode("utf-8", "replace").strip()
+        )
+    return ["unshare", "-n", *shell_argv]
+
 def _decode_output(raw: bytes | str | None) -> str:
     """子进程输出解码：先 utf-8，再 gbk（中文 Windows 的 cmd 输出），最后兜底。"""
     if not raw:
@@ -59,6 +77,8 @@ def _bash_bg(args: dict[str, Any], ctx: ToolContext) -> str:
     hint = shell_hint(shell, command)
     if hint is not None:
         raise ToolError(hint)
+    if getattr(ctx.services.config, "sandbox_network", False):
+        raise ToolError("sandbox_network is not supported for background jobs yet")
     timeout_s = float(ctx.services.tool_timeout_s or 120.0)
     job = _jobs(ctx).start(shell, command, ctx.workspace, timeout_s=timeout_s)
     return f"started {job.id} pid={job.pid} log=jobs/{job.log_path.name}"
@@ -154,7 +174,8 @@ def _bash(args: dict[str, Any], ctx: ToolContext) -> str:
         popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
 
     proc = subprocess.Popen(
-        shell.wrap(command),
+        shell.wrap(command) if not getattr(ctx.services.config, "sandbox_network", False)
+        else _sandbox_argv(shell.wrap(command)),
         cwd=str(ctx.workspace),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
