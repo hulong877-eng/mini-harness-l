@@ -58,7 +58,7 @@ class DedupeTests(unittest.TestCase):
 
     def test_oversized_note_raises(self):
         with self.assertRaises(ValueError):
-            self.store.upsert_note("甲" * 20_000)
+            self.store.upsert_note("甲" * 25_000)  # 75KB，超过默认 64KB
 
 
 class TtlTests(unittest.TestCase):

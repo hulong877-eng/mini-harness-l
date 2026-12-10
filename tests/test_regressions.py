@@ -316,11 +316,15 @@ class ConfigTests(unittest.TestCase):
                     headroom_tokens=900_000,
                 )
 
-    def test_headroom_defaults_to_half_window(self):
+    def test_headroom_default_is_capped(self):
         with tempfile.TemporaryDirectory() as tmp:
-            config = Config(workspace=Path(tmp), context_window=100_000)
-            self.assertEqual(config.headroom_tokens, 50_000)
-            self.assertEqual(config.threshold_tokens, 50_000 - 8_000)
+            # 小窗口仍是 W//2（低于 32k 封顶时按比例）
+            small = Config(workspace=Path(tmp), context_window=40_000)
+            self.assertEqual(small.headroom_tokens, 20_000)
+            # 大窗口封顶 32k，不再吃掉一半（1M 窗口下 W//2 会浪费半窗）
+            big = Config(workspace=Path(tmp), context_window=100_000)
+            self.assertEqual(big.headroom_tokens, 32_000)
+            self.assertEqual(big.threshold_tokens, 60_000)  # min(80_000, 100_000-8_000-32_000)
 
     def test_legacy_arm_aliases(self):
         with tempfile.TemporaryDirectory() as tmp:

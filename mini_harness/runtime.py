@@ -43,6 +43,16 @@ ARMS: dict[str, tuple[str, bool]] = {
 # 旧名字兼容
 _ARM_ALIASES = {"D": "Dp", "DC": "DpC"}
 
+# 已知模型的上下文窗口。DeepSeek 官方 API 仍是 128k；
+# 其它现代模型（GPT-4.1 / Gemini / Claude）常见 1M，未知模型默认按 1M。
+MODEL_CONTEXT_WINDOWS: dict[str, int] = {
+    "deepseek-chat": 128_000,
+    "deepseek-reasoner": 128_000,
+    "deepseek-flash": 128_000,
+}
+DEFAULT_CONTEXT_WINDOW = 1_000_000
+DEFAULT_HEADROOM_CAP = 32_000
+
 
 @dataclass
 class Config:
@@ -75,10 +85,11 @@ class Config:
     retry_jitter: float = 0.1
 
     # 压缩阈值参数：threshold = min(W*0.8, W - O - B)
-    context_window: int = 128_000
+    # 现代大模型 1M 上下文很常见；具体模型按 MODEL_CONTEXT_WINDOWS 覆盖（DeepSeek 是 128k）
+    context_window: int = DEFAULT_CONTEXT_WINDOW
     output_reserve: int = 8_000  # 只参与阈值算术
     max_output_tokens: int | None = None  # 主请求的 max_tokens，None = 不指定
-    headroom_tokens: int | None = None  # None → context_window // 2
+    headroom_tokens: int | None = None  # None → min(context_window // 2, DEFAULT_HEADROOM_CAP)
     summary_max_tokens: int = 4_096
     # 卡 46-retain：压缩时按 token 预算原样保留最近的尾巴（对齐 DSH 的 retainRatio=0.16）。
     # 0 = 不保留（老行为）；阈值很小时它保证"上一轮对话"不会被摘要掉。
@@ -89,7 +100,7 @@ class Config:
     # 卡 50：bash 网络隔离（第一层沙箱）。Linux 用 unshare -n；其他平台显式报错。
     sandbox_network: bool = False
 
-    doc_max_bytes: int = 16_000
+    doc_max_bytes: int = 64_000
     # R1：默认关闭 HOME 笔记，评测与 CLI 都不会把本机私人文件带进 prompt
     include_home_notes: bool = False
     # 卡 3：None 表示用 ~/.mini-harness/settings.json
@@ -105,7 +116,8 @@ class Config:
         if self.arm not in ARMS:
             raise ValueError(f"arm must be one of {sorted(ARMS)}, got {self.arm!r}")
         if self.headroom_tokens is None:
-            self.headroom_tokens = self.context_window // 2
+            # 1M 窗口下 W//2 = 50 万，会把阈值压到半窗；用绝对上限封顶
+            self.headroom_tokens = min(self.context_window // 2, DEFAULT_HEADROOM_CAP)
         if self.headroom_tokens < 0:
             raise ValueError("headroom_tokens must be >= 0")
         if self.output_reserve < 0:
@@ -144,15 +156,20 @@ class Config:
 
     @classmethod
     def from_env(cls, workspace: Path, arm: str | None = None) -> "Config":
+        model = os.environ.get("MINI_MODEL", "deepseek-chat")
+        if "MINI_CONTEXT_WINDOW" in os.environ:
+            context_window = int(os.environ["MINI_CONTEXT_WINDOW"])
+        else:
+            context_window = MODEL_CONTEXT_WINDOWS.get(model, DEFAULT_CONTEXT_WINDOW)
         return cls(
             workspace=Path(workspace),
-            model=os.environ.get("MINI_MODEL", "deepseek-chat"),
+            model=model,
             base_url=os.environ.get("MINI_API_BASE", "https://api.deepseek.com/v1"),
             api_key=os.environ.get("MINI_API_KEY", ""),
             web_base_url=os.environ.get("MINI_WEB_BASE") or None,
             web_api_key=os.environ.get("MINI_WEB_KEY", ""),
             arm=arm or os.environ.get("MINI_ARM", "DpC"),
-            context_window=int(os.environ.get("MINI_CONTEXT_WINDOW", "128000")),
+            context_window=context_window,
             headroom_tokens=(
                 int(os.environ["MINI_HEADROOM"]) if "MINI_HEADROOM" in os.environ else None
             ),

@@ -142,9 +142,17 @@ class BackgroundJobTests(unittest.TestCase):
         command = self._python("import time; print('first', flush=True); time.sleep(5)")
         started = self._run("bash_bg", {"command": command})
         job_id = started.content.split()[1]
-        time.sleep(0.8)
+        pid = int(started.content.split("pid=")[1].split()[0])
 
-        first = self._run("job_output", {"job_id": job_id})
+        # 轮询直到 "first" 出现：Windows 下子进程启动慢，固定 0.8s 会偶发 miss
+        deadline = time.time() + 8
+        while True:
+            first = self._run("job_output", {"job_id": job_id})
+            if not first.is_error and "first" in first.content:
+                break
+            if time.time() > deadline:
+                break
+            time.sleep(0.1)
         self.assertFalse(first.is_error, first.content)
         self.assertIn("first", first.content)
         offset = int(first.content.split("next_offset=")[1].split()[0])
@@ -153,6 +161,10 @@ class BackgroundJobTests(unittest.TestCase):
         self.assertIn("no new output", second.content)
 
         self._run("job_kill", {"job_id": job_id})
+        # 等进程真死再返回，避免 teardown 删临时目录时句柄还开着（WinError 32/5）
+        deadline = time.time() + 5
+        while time.time() < deadline and pid_alive(pid):
+            time.sleep(0.05)
 
     def test_job_kill_actually_kills_pid(self):
         command = self._python("import time; time.sleep(30)")

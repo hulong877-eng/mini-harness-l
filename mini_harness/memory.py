@@ -21,9 +21,9 @@ from pathlib import Path
 
 from .atomic import atomic_write_bytes
 
-# 默认 16KB。参考 DSH 的 agent 指令预算（64KB），本项目取其 1/4：
-# 约定文件是每轮固定成本，64KB 中文约 16k token，会直接压死短任务。
-DEFAULT_DOC_MAX_BYTES = 16_000
+# 默认 64KB（对齐 DSH 的 agent 指令预算）。1M 上下文下 64KB 中文约 16k token，
+# 仍是每轮 1.6% 的固定成本，可以接受；想省可调 Config.doc_max_bytes。
+DEFAULT_DOC_MAX_BYTES = 64_000
 
 DOC_MODES = ("none", "volatile", "persistent")
 
