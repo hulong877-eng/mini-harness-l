@@ -107,9 +107,12 @@ class TodoArgs(_Args):
 
 
 class MemoryArgs(_Args):
-    action: Literal["list", "recall", "forget"]
+    action: Literal["list", "recall", "forget", "remember"]
     query: str | None = None
     id: str | None = None
+    note: str | None = None
+    ttl: str | None = None
+    pinned: bool | None = None
 
 
 class GoalCompleteArgs(_Args):

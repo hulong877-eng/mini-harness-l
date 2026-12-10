@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .atomic import atomic_write_bytes
+
 # 默认 16KB。参考 DSH 的 agent 指令预算（64KB），本项目取其 1/4：
 # 约定文件是每轮固定成本，64KB 中文约 16k token，会直接压死短任务。
 DEFAULT_DOC_MAX_BYTES = 16_000
@@ -215,7 +217,7 @@ class DocStore:
                 f"- [{note.created}] {note.text}  "
                 f"<!-- id={note.id} archived={reason} at={stamp} -->"
             )
-        self.archive_doc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        atomic_write_bytes(self.archive_doc, ("\n".join(lines) + "\n").encode("utf-8"))
         return len(notes)
 
     def archived_notes(self) -> list[Note]:
@@ -361,7 +363,7 @@ class DocStore:
         data = rendered.encode("utf-8") + original_eol.encode("ascii")
         if had_bom:
             data = b"\xef\xbb\xbf" + data
-        self.workspace_doc.write_bytes(data)
+        atomic_write_bytes(self.workspace_doc, data)
         return result
 
     # 旧名保留：语义已升级为 upsert
@@ -385,7 +387,7 @@ class DocStore:
         self._move_to_archive([note], "forgotten")
         remaining = {key: value for key, value in by_id.items() if key != target_id}
         rendered = self._render(remaining, preamble_by_source, sources, hint=0)
-        self.workspace_doc.write_text(rendered + "\n", encoding="utf-8")
+        atomic_write_bytes(self.workspace_doc, (rendered + "\n").encode("utf-8"))
         return True
 
     def stats(self) -> dict:

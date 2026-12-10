@@ -62,8 +62,8 @@ def tool_is_write(tool_name: str, arguments: dict) -> bool:
     if tool_name == "board":
         return (arguments or {}).get("action", "list") not in (None, "list")
     if tool_name == "memory":
-        # forget 会把约定搬进 archive，是写盘操作（list/recall 是只读）
-        return (arguments or {}).get("action") == "forget"
+        # forget 会把约定搬进 archive，remember 会写进 AGENTS.md，都是写盘（list/recall 只读）
+        return (arguments or {}).get("action") in ("forget", "remember")
     return False
 
 

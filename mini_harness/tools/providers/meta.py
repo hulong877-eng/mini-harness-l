@@ -161,7 +161,17 @@ def _memory(args: dict[str, Any], ctx: ToolContext) -> str:
         if not target:
             raise ToolError("id is required for forget")
         return "forgotten (moved to archive)" if store.forget(target) else "unknown id"
-    raise ToolError("action must be list/recall/forget")
+    if action == "remember":
+        note = str(args.get("note") or "").strip()
+        if not note:
+            raise ToolError("note is required for remember")
+        result = store.upsert_note(
+            note,
+            ttl=str(args.get("ttl") or "never"),
+            pinned=bool(args.get("pinned")),
+        )
+        return f"remembered {result.id} (count={result.count})"
+    raise ToolError("action must be list/recall/forget/remember")
 
 
 def _goal_complete(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -215,9 +225,10 @@ def register(registry, shell_name: str) -> None:
         ToolSpec(
             name="memory",
             description=(
-                "Inspect or search the AGENTS.md notes. action=list returns counts, "
+                "Inspect or edit the AGENTS.md notes. action=list returns counts, "
                 "action=recall runs a regex over active + archived notes, "
-                "action=forget moves a note to the archive."
+                "action=forget moves a note to the archive, "
+                "action=remember writes a note (dedup by normalized id; ttl like '7d', pinned=true)."
             ),
             risk="read",
             handler=_memory,
