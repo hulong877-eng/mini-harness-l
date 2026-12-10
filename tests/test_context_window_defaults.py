@@ -24,13 +24,25 @@ class ContextWindowDefaultsTests(unittest.TestCase):
         cfg = self._cfg()
         self.assertEqual(cfg.threshold_tokens, 800_000)  # min(0.8*1M, 1M-8k-32k)
 
-    def test_deepseek_model_maps_to_128k(self):
+    def test_deepseek_v4_models_map_to_1m(self):
         old = os.environ.get("MINI_CONTEXT_WINDOW")
         os.environ.pop("MINI_CONTEXT_WINDOW", None)
         try:
-            os.environ["MINI_MODEL"] = "deepseek-chat"
+            for model in ("deepseek-flash", "deepseek-v4-pro", "deepseek-chat"):
+                os.environ["MINI_MODEL"] = model
+                cfg = Config.from_env(Path(tempfile.mkdtemp()), arm="L")
+                self.assertEqual(cfg.context_window, 1_048_576, model)
+        finally:
+            if old is not None:
+                os.environ["MINI_CONTEXT_WINDOW"] = old
+
+    def test_legacy_reasoner_maps_to_64k(self):
+        old = os.environ.get("MINI_CONTEXT_WINDOW")
+        os.environ.pop("MINI_CONTEXT_WINDOW", None)
+        try:
+            os.environ["MINI_MODEL"] = "deepseek-reasoner"
             cfg = Config.from_env(Path(tempfile.mkdtemp()), arm="L")
-            self.assertEqual(cfg.context_window, 128_000)
+            self.assertEqual(cfg.context_window, 65_536)
         finally:
             if old is not None:
                 os.environ["MINI_CONTEXT_WINDOW"] = old

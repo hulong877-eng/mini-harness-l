@@ -19,18 +19,22 @@
 `headroom` 从"永远是半窗"改成"半窗但封顶 32k"：小窗口行为不变（40k → 20k），
 大窗口不再吃掉一半。
 
-### 2. 模型映射表（关键：DeepSeek 还是 128k）
+### 2. 模型映射表（按官方 Models & Pricing，2026-12）
 
 ```python
 MODEL_CONTEXT_WINDOWS = {
-    "deepseek-chat": 128_000,
-    "deepseek-reasoner": 128_000,
-    "deepseek-flash": 128_000,
+    "deepseek-flash": 1_048_576,     # V4.1-Flash-1017，1M
+    "deepseek-v4-pro": 1_048_576,    # V4-Pro-0813，1M
+    "deepseek-v4-flash": 1_048_576,  # 兼容名
+    "deepseek-chat": 1_048_576,      # 兼容名，实际由 V4.1-Flash 服务
+    "deepseek-reasoner": 65_536,     # R1 时代，官方 64K
 }
 ```
 
+V4 系列的 1M 是**输入输出共享**，单次最大输出 384K。我们的 `output_reserve=8k`
+（只请求小输出）远小于 384K，所以 `threshold = W - 8k - 32k` 天然满足共享约束。
+
 `from_env` 优先级：显式 `MINI_CONTEXT_WINDOW` > 模型映射 > 默认 1M。
-否则用户跑 deepseek-chat 会按 1M 算阈值，请求超 128k 直接 400。
 
 ### 3. AGENTS.md 上限 16KB → 64KB
 

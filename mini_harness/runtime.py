@@ -43,12 +43,16 @@ ARMS: dict[str, tuple[str, bool]] = {
 # 旧名字兼容
 _ARM_ALIASES = {"D": "Dp", "DC": "DpC"}
 
-# 已知模型的上下文窗口。DeepSeek 官方 API 仍是 128k；
-# 其它现代模型（GPT-4.1 / Gemini / Claude）常见 1M，未知模型默认按 1M。
+# 已知模型的上下文窗口（官方 Models & Pricing，2026-12）。
+# DeepSeek V4 系列（deepseek-flash / deepseek-v4-pro）已是 1M，输入输出共享，
+# 单次最大输出 384K；R1 时代的 deepseek-reasoner 官方是 64K（保守按 64K）。
+# 未知模型默认按 1M。
 MODEL_CONTEXT_WINDOWS: dict[str, int] = {
-    "deepseek-chat": 128_000,
-    "deepseek-reasoner": 128_000,
-    "deepseek-flash": 128_000,
+    "deepseek-flash": 1_048_576,
+    "deepseek-v4-pro": 1_048_576,
+    "deepseek-v4-flash": 1_048_576,  # 兼容名，实际由 V4.1-Flash 服务
+    "deepseek-chat": 1_048_576,      # 兼容名，实际由 V4.1-Flash 服务
+    "deepseek-reasoner": 65_536,     # R1 时代，官方 64K
 }
 DEFAULT_CONTEXT_WINDOW = 1_000_000
 DEFAULT_HEADROOM_CAP = 32_000
